@@ -3,8 +3,14 @@ name: i18n auto sync and build
 # Sync upstream once, then use Zed's official bundling scripts for every platform.
 on:
   schedule:
-    - cron: '0 3 * * *'
+    # Monday 03:00 UTC / 11:00 Beijing time.
+    - cron: '0 3 * * 1'
   workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Official stable tag to follow (for example v0.216.0); empty means sync main"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -26,6 +32,7 @@ jobs:
       exit_code: ${{ steps.sync.outputs.exit_code }}
       head: ${{ steps.push.outputs.head }}
       tag_head: ${{ steps.push.outputs.tag_head }}
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
     steps:
       - name: Checkout i18n branch
         uses: actions/checkout@v4
@@ -38,16 +45,56 @@ jobs:
           git config user.name "i18n-bot"
           git config user.email "i18n-bot@users.noreply.github.com"
 
-      - name: Fetch upstream
+      - name: Prepare upstream source and template branch
+        id: prepare
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
         run: |
+          set -e
           git remote add upstream https://github.com/zed-industries/zed.git || true
           git fetch upstream main
+          git fetch origin i18n
+          if [ -z "$UPSTREAM_TAG" ]; then
+            echo "branch=i18n" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$UPSTREAM_TAG"; then
+            echo "::error::upstream_tag must be a stable vX.Y.Z tag"
+            exit 1
+          fi
 
-      - name: Sync upstream into i18n branch
+          template_paths_text=$(python3 -c 'from i18n_sync import TEMPLATE_PATHS; print("\n".join(TEMPLATE_PATHS))')
+          mapfile -t template_paths <<< "$template_paths_text"
+          git fetch upstream "refs/tags/$UPSTREAM_TAG:refs/tags/$UPSTREAM_TAG"
+          branch="i18n-release-$UPSTREAM_TAG"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$UPSTREAM_TAG-i18n" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            # Re-runs resume the same release-specific branch.
+            git fetch origin "$branch"
+            git switch -c "$branch" FETCH_HEAD
+          else
+            # Build exactly from the official release, not from a newer main.
+            # Only the explicitly maintained i18n paths are applied; unrelated
+            # upstream commits on the weekly branch are deliberately excluded.
+            git switch -c "$branch" "refs/tags/$UPSTREAM_TAG"
+            base=$(git merge-base upstream/main origin/i18n)
+            git diff --binary "$base" origin/i18n -- "${template_paths[@]}" | git apply --3way
+          fi
+
+      - name: Sync main or re-apply the i18n template
         id: sync
+        env:
+          FOLLOW_TAG: ${{ steps.prepare.outputs.release_tag }}
         run: |
           set +e
-          python3 i18n_sync.py --ref main --report "$RUNNER_TEMP/i18n-report.md"
+          if [ -n "$FOLLOW_TAG" ]; then
+            python3 i18n_sync.py --reapply-only --report "$RUNNER_TEMP/i18n-report.md"
+          else
+            python3 i18n_sync.py --ref main --report "$RUNNER_TEMP/i18n-report.md"
+          fi
           code=$?
           set -e
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
@@ -55,12 +102,19 @@ jobs:
             echo "::error::i18n sync reported errors"
           fi
 
-      - name: Push synced branch
+      - name: Push synced source branch
         id: push
         if: steps.sync.outputs.exit_code == '0'
+        env:
+          FOLLOW_TAG: ${{ steps.prepare.outputs.release_tag }}
+          RELEASE_BRANCH: ${{ steps.prepare.outputs.branch }}
         run: |
-          git pull --no-rebase --no-edit origin i18n
-          git push origin i18n
+          if [ -n "$FOLLOW_TAG" ]; then
+            git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          else
+            git pull --no-rebase --no-edit origin i18n
+            git push origin i18n
+          fi
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag_head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -333,9 +387,14 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FOLLOW_TAG: ${{ needs.sync.outputs.release_tag }}
         run: |
           set -e
-          TAG="i18n-$(date +%Y%m%d)-${{ needs.sync.outputs.tag_head }}"
+          if [ -n "$FOLLOW_TAG" ]; then
+            TAG="$FOLLOW_TAG"
+          else
+            TAG="i18n-$(date +%Y%m%d)-${{ needs.sync.outputs.tag_head }}"
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "published=false" >> "$GITHUB_OUTPUT"
           expected=(
