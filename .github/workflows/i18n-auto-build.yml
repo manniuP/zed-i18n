@@ -126,7 +126,9 @@ jobs:
 
       - name: Push synced branch
         if: steps.sync.outputs.exit_code == '0'
-        run: git push origin i18n
+        run: |
+          git pull --no-rebase --no-edit origin i18n
+          git push origin i18n
 
       - name: Email report
         if: always()
