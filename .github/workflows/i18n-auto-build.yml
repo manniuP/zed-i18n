@@ -57,7 +57,10 @@ jobs:
       - name: Download WebRTC prebuilt
         if: steps.webrtc-cache.outputs.cache-hit != 'true'
         run: |
-          curl -L --retry 5 --retry-all-errors -o /tmp/webrtc.zip "$WEBRTC_URL"
+          set -e
+          curl -L --fail --retry 8 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 30 --max-time 900 \
+            -o /tmp/webrtc.zip "$WEBRTC_URL"
           mkdir -p /opt/webrtc
           unzip -q /tmp/webrtc.zip -d /opt/webrtc
           rm /tmp/webrtc.zip
@@ -102,11 +105,15 @@ jobs:
           tar -czf release-artifacts/zed-i18n-linux-x64.tar.gz -C release-artifacts zed-i18n
           TAG="i18n-$(date +%Y%m%d)-${{ steps.sync.outputs.head }}"
           echo "Creating release in repository: ${{ github.repository }}"
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --title "Zed i18n $TAG" \
-            --notes "Auto-synced from upstream. Set ZED_I18N_LANG=zh-CN or use Settings > General > Interface Language (restart required)." \
-            release-artifacts/* || echo "::warning::Release creation failed; artifact uploaded as fallback"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "::warning::Release $TAG already exists; skipping create"
+          else
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Zed i18n $TAG" \
+              --notes "Auto-synced from upstream. Set ZED_I18N_LANG=zh-CN or use Settings > General > Interface Language (restart required)." \
+              release-artifacts/* || echo "::warning::Release creation failed; artifact uploaded as fallback"
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact fallback
