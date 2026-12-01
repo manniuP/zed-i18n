@@ -101,6 +101,7 @@ jobs:
           tar -czf release-artifacts/zed-i18n-linux-x64.tar.gz -C release-artifacts zed-i18n
           TAG="i18n-$(date +%Y%m%d)-${{ steps.sync.outputs.head }}"
           gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Zed i18n $TAG" \
             --notes "Auto-synced from upstream. Set ZED_I18N_LANG=zh-CN or use Settings > General > Interface Language (restart required)." \
             release-artifacts/*
