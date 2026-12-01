@@ -5,7 +5,8 @@
 ## 分支结构
 
 - `main`：默认分支，保留手动运行入口所需的 workflow；功能改动会同步至此分支
-- `i18n`：**工作分支**，自动合并上游并编译。所有 i18n 改动都在这里
+- `i18n`：**工作分支兼模板**，每周合并上游 main。所有 i18n 改动都在这里
+- `i18n-release-vX.Y.Z`：从官方对应标签建立的独立 Release 分支，应用模板差异后构建，不混入更新的 main
 - `upstream/main`：指向 `zed-industries/zed`，只读跟踪源
 
 相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
@@ -14,13 +15,13 @@
 
 `.github/workflows/i18n-auto-build.yml` 定义流程：
 
-1. 检出 `i18n` 分支并拉取上游 `zed-industries/zed` 的 main
-2. 用 `i18n_sync.py` 合并：先 `git merge -X theirs` 接受上游，再**幂等重放**所有 i18n 注入点，并生成 Markdown 检查报告
-3. 合并远端可能新增的提交后，先推送同步后的 `i18n` 分支，确保各平台 runner 检出同一份代码
+1. 每周任务检出 `i18n`，用 `i18n_sync.py` 以 `git merge -X theirs` 合并上游 main，再**幂等重放**所有 i18n 注入点并生成检查报告
+2. Release 监听任务发现官方 `vX.Y.Z` 后，主流程从该标签建立 `i18n-release-vX.Y.Z`，通过三方补丁应用当前 `i18n` 模板相对其上游基线的差异，再以 `--reapply-only` 检查并提交；不会把较新的 main 混入旧 Release
+3. 推送本次源分支后，各平台固定检出其完整 SHA；周任务发布 `i18n-日期-提交号`，Release 任务发布与官方对应的 `vX.Y.Z-i18n`
 4. 按官方 `release.yml` 的矩阵并行构建 Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x86_64/aarch64
 5. 直接调用官方 `script/bundle-linux`、`script/bundle-mac`、`script/bundle-windows.ps1`；WebRTC 等依赖由官方构建链处理
 6. 按官方 Nix 目标 `nixpkgs#pkgsStatic.bubblewrap` 构建两种 Linux 架构的静态 bwrap
-7. 汇总并核验全部 14 个产物，以官方文件名上传到草稿 Release，再正式发布；单个平台失败不阻断其他平台的 artifact，但缺少任一资产时不发布残缺 Release
+7. 汇总并精确核验全部 14 个产物，以官方文件名上传到草稿 Release，再正式发布；单个平台失败不阻断其他平台的 artifact，但缺件或出现额外资产时不发布残缺 Release
 8. **发送邮件反馈**（成功或失败都发），含同步检查明细、各平台结果、Release 标签与运行日志地址
 
 发布资产包括：`zed-linux-{x86_64,aarch64}.tar.gz`、`Zed-{x86_64,aarch64}.dmg`、`Zed-{x86_64,aarch64}.exe`、三平台各架构的 `zed-remote-server` 压缩包，以及 `bwrap-linux-{x86_64,aarch64}.gz`，共 14 个平台文件。GitHub 会附带给源代码和 Release 校验信息。
@@ -29,13 +30,14 @@
 
 触发方式：
 
-- 定时：每天 UTC 03:00（北京时间 11:00）
-- 手动：GitHub 仓库 Actions 页面 → `i18n auto sync and build` → Run workflow
+- 每周同步：每周一 UTC 03:00（北京时间 11:00）跟随上游 main
+- Release 监听：`i18n upstream release watch` 每小时第 17 分钟查询一次官方最新正式 Release；fork 无法直接接收其他仓库的 release 事件，因此采用轻量轮询，只有发现新版本或未完成草稿时才触发完整构建
+- 手动：GitHub 仓库 Actions 页面 → `i18n auto sync and build` → Run workflow；留空 `upstream_tag` 表示同步 main，填写 `vX.Y.Z` 表示跟随指定正式版
 
 ## 首次启用检查项
 
 1. **启用 Actions**：仓库 Settings → Actions → General → Workflow permissions，选择「Read and write permissions」，否则 `GITHUB_TOKEN` 无法推送分支和创建 Release。
-2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml` 同时推送到 `main` 和 `i18n`，手动入口从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。
+2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml` 和 `i18n-release-watch.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。
 3. **依赖与签名**：构建使用 GitHub 公共 runner，不依赖官方私有 runner、Sentry 或 blob store。默认情况下 macOS 使用 ad-hoc 签名且不公证，Windows 生成未签名安装包。官方 macOS 脚本绑定 Zed Industries 的签名身份与 provisioning profile，自有 Apple 证书还需调整这些身份配置；Windows 可按官方脚本配置 Azure 签名变量。
 4. **配置邮件 SMTP**：在仓库 Settings → Secrets and variables → Actions 添加以下 Secret，否则邮件步骤会跳过发送（不影响构建）：
 

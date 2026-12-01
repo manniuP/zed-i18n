@@ -1,0 +1,59 @@
+name: i18n upstream release watch
+
+# A fork cannot receive another repository's release event. Poll cheaply and
+# dispatch the full build only when a new official stable release is found.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Optional official stable tag to check (for example v0.216.0)"
+        required: false
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: i18n-release-watch
+  cancel-in-progress: false
+
+jobs:
+  check_and_dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Dispatch new official release to i18n build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -e
+          if [ -n "$REQUESTED_TAG" ]; then
+            tag="$REQUESTED_TAG"
+          else
+            tag=$(gh api repos/zed-industries/zed/releases/latest --jq '.tag_name')
+          fi
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tag"; then
+            echo "::error::Expected an official stable vX.Y.Z tag, got: $tag"
+            exit 1
+          fi
+
+          target="$tag-i18n"
+          if release_json=$(gh release view "$target" --repo "${{ github.repository }}" --json isDraft 2>/dev/null); then
+            if jq -e '.isDraft | not' <<<"$release_json" >/dev/null; then
+              echo "$target is already published; nothing to do"
+              exit 0
+            fi
+            echo "$target is still a draft; dispatching a completion run"
+          else
+            echo "Detected new official release $tag; target will be $target"
+          fi
+
+          gh workflow run i18n-auto-build.yml \
+            --repo "${{ github.repository }}" \
+            --ref main \
+            -f upstream_tag="$tag"
+          echo "Dispatched i18n-auto-build.yml for $tag"

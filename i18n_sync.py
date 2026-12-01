@@ -18,6 +18,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+# Files intentionally maintained by the fork. When following an official tag,
+# only these paths are taken from the i18n template; unrelated upstream commits
+# on the weekly branch must never leak into that release.
+TEMPLATE_PATHS = [
+    ".github/workflows/i18n-auto-build.yml",
+    ".github/workflows/i18n-release-watch.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "I18N_AUTOMATION.md",
+    "assets/settings/default.json",
+    "crates/gpui_shared_string/Cargo.toml",
+    "crates/gpui_shared_string/gpui_shared_string.rs",
+    "crates/onboarding/src/basics_page.rs",
+    "crates/settings/src/vscode_import.rs",
+    "crates/settings_content/src/settings_content.rs",
+    "crates/settings_content/src/ui_language.rs",
+    "crates/settings_ui/src/page_data.rs",
+    "crates/settings_ui/src/settings_ui.rs",
+    "crates/ui/Cargo.toml",
+    "crates/ui/src/components/label/label.rs",
+    "crates/zed/Cargo.toml",
+    "crates/zed/src/main.rs",
+    "crates/zed_i18n",
+    "i18n-patches",
+    "i18n_sync.py",
+]
+
 
 @dataclass
 class Report:
@@ -238,15 +265,21 @@ def main() -> int:
     parser.add_argument("--remote", default="upstream")
     parser.add_argument("--ref", default="main")
     parser.add_argument("--report", type=Path, help="Write markdown report to this path")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
         help="Only verify injection points; do not fetch/merge or commit. Safe for local checks.",
     )
+    mode.add_argument(
+        "--reapply-only",
+        action="store_true",
+        help="Re-apply and commit the i18n template without fetching or merging upstream.",
+    )
     args = parser.parse_args()
 
     report = Report()
-    if not args.check:
+    if not args.check and not args.reapply_only:
         if not sync_upstream(report, args.remote, args.ref):
             emit(report, args.report)
             return 1
