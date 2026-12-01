@@ -1,7 +1,6 @@
 name: i18n auto sync and build
 
-# Merges upstream Zed into the i18n branch via the Python sync script,
-# builds the release binary, publishes it, and emails a report.
+# Sync upstream once, then use Zed's official bundling scripts for every platform.
 on:
   schedule:
     - cron: '0 3 * * *'
@@ -18,12 +17,15 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: '1'
   GH_REPO: ${{ github.repository }}
-  WEBRTC_TAG: webrtc-0001d84-4
-  WEBRTC_URL: https://github.com/zed-industries/livekit-rust-sdks/releases/download/webrtc-0001d84-4/webrtc-linux-x64-release.zip
 
 jobs:
-  sync-build-release:
+  sync:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      exit_code: ${{ steps.sync.outputs.exit_code }}
+      head: ${{ steps.push.outputs.head }}
+      tag_head: ${{ steps.push.outputs.tag_head }}
     steps:
       - name: Checkout i18n branch
         uses: actions/checkout@v4
@@ -36,10 +38,69 @@ jobs:
           git config user.name "i18n-bot"
           git config user.email "i18n-bot@users.noreply.github.com"
 
-      - name: Add upstream remote
+      - name: Fetch upstream
         run: |
           git remote add upstream https://github.com/zed-industries/zed.git || true
           git fetch upstream main
+
+      - name: Sync upstream into i18n branch
+        id: sync
+        run: |
+          set +e
+          python3 i18n_sync.py --ref main --report "$RUNNER_TEMP/i18n-report.md"
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::i18n sync reported errors"
+          fi
+
+      - name: Push synced branch
+        id: push
+        if: steps.sync.outputs.exit_code == '0'
+        run: |
+          git pull --no-rebase --no-edit origin i18n
+          git push origin i18n
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag_head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload sync report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: i18n-sync-report
+          path: ${{ runner.temp }}/i18n-report.md
+          if-no-files-found: ignore
+
+  bundle_linux:
+    needs: sync
+    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      CARGO_INCREMENTAL: 0
+      CC: clang
+      CXX: clang++
+      LLD: /usr/bin/ld.lld
+      ZED_CLIENT_CHECKSUM_SEED: ${{ secrets.ZED_CLIENT_CHECKSUM_SEED }}
+      ZED_MINIDUMP_ENDPOINT: ${{ secrets.ZED_SENTRY_MINIDUMP_ENDPOINT }}
+    steps:
+      - name: Checkout exact synced i18n commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.head }}
+          fetch-depth: 0
+
+      - name: Select stable bundle layout
+        run: printf 'stable\n' > crates/zed/RELEASE_CHANNEL
 
       - name: Install system dependencies
         run: ./script/linux
@@ -47,100 +108,321 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - name: Cache WebRTC prebuilt
-        id: webrtc-cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/webrtc
-          key: webrtc-${{ env.WEBRTC_TAG }}-linux-x64
-
-      - name: Download WebRTC prebuilt
-        if: steps.webrtc-cache.outputs.cache-hit != 'true'
-        run: |
-          set -e
-          curl -L --fail --retry 8 --retry-all-errors --retry-delay 10 \
-            --connect-timeout 30 --max-time 900 \
-            -o /tmp/webrtc.zip "$WEBRTC_URL"
-          mkdir -p /opt/webrtc
-          unzip -q /tmp/webrtc.zip -d /opt/webrtc
-          rm /tmp/webrtc.zip
-
-      - name: Sync upstream into i18n branch
-        id: sync
-        run: |
-          set +e
-          python3 i18n_sync.py --ref main --report /tmp/i18n-report.md
-          code=$?
-          set -e
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          echo "head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          if [ $code -ne 0 ]; then
-            echo "::error::i18n sync reported errors"
-          fi
+      - name: Download WASI SDK
+        run: ./script/download-wasi-sdk
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: i18n-linux
+          key: i18n-linux-${{ matrix.arch }}
 
-      - name: Build release binary
-        id: build
-        run: |
-          set +e
-          LK_CUSTOM_WEBRTC=/opt/webrtc/linux-x64-release \
-            cargo build --release --package zed --bin zed
-          code=$?
-          set -e
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+      - name: Bundle with official Linux script
+        run: ./script/bundle-linux --skip-sentry
 
-      - name: Package and publish
-        id: publish
-        if: steps.build.outputs.exit_code == '0' && steps.sync.outputs.exit_code == '0'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p release-artifacts
-          cp target/release/zed release-artifacts/zed-i18n
-          chmod +x release-artifacts/zed-i18n
-          tar -czf release-artifacts/zed-i18n-linux-x64.tar.gz -C release-artifacts zed-i18n
-          TAG="i18n-$(date +%Y%m%d)-${{ steps.sync.outputs.head }}"
-          echo "Creating release in repository: ${{ github.repository }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "::warning::Release $TAG already exists; skipping create"
-          else
-            gh release create "$TAG" \
-              --repo "${{ github.repository }}" \
-              --title "Zed i18n $TAG" \
-              --notes "Auto-synced from upstream. Set ZED_I18N_LANG=zh-CN or use Settings > General > Interface Language (restart required)." \
-              release-artifacts/* || echo "::warning::Release creation failed; artifact uploaded as fallback"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Upload artifact fallback
+      - name: Upload Linux release assets
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zed-i18n-linux-x64
-          path: release-artifacts/zed-i18n-linux-x64.tar.gz
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            target/release/zed-linux-${{ matrix.arch }}.tar.gz
+            target/zed-remote-server-linux-${{ matrix.arch }}.gz
           if-no-files-found: ignore
 
-      - name: Push synced branch
-        if: steps.sync.outputs.exit_code == '0'
+  bundle_mac:
+    needs: sync
+    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    runs-on: macos-26
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      CARGO_INCREMENTAL: 0
+      ZED_CLIENT_CHECKSUM_SEED: ${{ secrets.ZED_CLIENT_CHECKSUM_SEED }}
+      ZED_MINIDUMP_ENDPOINT: ${{ secrets.ZED_SENTRY_MINIDUMP_ENDPOINT }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARIZATION_KEY: ${{ secrets.APPLE_NOTARIZATION_KEY }}
+      APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
+      APPLE_NOTARIZATION_ISSUER_ID: ${{ secrets.APPLE_NOTARIZATION_ISSUER_ID }}
+    steps:
+      - name: Checkout exact synced i18n commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.head }}
+          fetch-depth: 0
+
+      - name: Select stable bundle layout
+        run: printf 'stable\n' > crates/zed/RELEASE_CHANNEL
+
+      - name: Setup Node.js for DMG license
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: i18n-macos-${{ matrix.arch }}
+
+      - name: Bundle with official macOS script
+        run: ./script/bundle-mac ${{ matrix.target }}
+
+      - name: Upload macOS release assets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/Zed-${{ matrix.arch }}.dmg
+            target/zed-remote-server-macos-${{ matrix.arch }}.gz
+          if-no-files-found: ignore
+
+  bundle_windows:
+    needs: sync
+    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86_64
+          - aarch64
+    env:
+      CARGO_INCREMENTAL: 0
+      ZED_CLIENT_CHECKSUM_SEED: ${{ secrets.ZED_CLIENT_CHECKSUM_SEED }}
+      ZED_MINIDUMP_ENDPOINT: ${{ secrets.ZED_SENTRY_MINIDUMP_ENDPOINT }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+      ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+      CERT_PROFILE_NAME: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+      ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      FILE_DIGEST: SHA256
+      TIMESTAMP_DIGEST: SHA256
+      TIMESTAMP_SERVER: http://timestamp.acs.microsoft.com
+    steps:
+      - name: Checkout exact synced i18n commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.head }}
+          fetch-depth: 0
+
+      - name: Select stable bundle layout
+        shell: pwsh
+        run: Set-Content -Path "crates/zed/RELEASE_CHANNEL" -Value "stable" -NoNewline
+
+      - name: Adapt official script to GitHub-hosted Visual Studio
+        shell: pwsh
         run: |
-          git pull --no-rebase --no-edit origin i18n
-          git push origin i18n
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsInstall) { throw "Visual Studio C++ toolchain not found" }
+
+          # The upstream script targets its Community self-hosted image. Public
+          # runners normally provide Enterprise; expose it at the expected path.
+          $community = "C:\Program Files\Microsoft Visual Studio\2022\Community"
+          if ($vsInstall -ne $community -and -not (Test-Path $community)) {
+            New-Item -ItemType Junction -Path $community -Target $vsInstall
+          }
+
+          # bundle-windows.ps1 currently selects this SDK version explicitly.
+          $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $expectedSdk = Join-Path $sdkRoot "10.0.26100.0"
+          if (-not (Test-Path (Join-Path $expectedSdk "x64\makeAppx.exe"))) {
+            $actualSdk = Get-ChildItem $sdkRoot -Directory |
+              Where-Object { Test-Path (Join-Path $_.FullName "x64\makeAppx.exe") } |
+              Sort-Object Name -Descending | Select-Object -First 1
+            if (-not $actualSdk) { throw "Windows SDK makeAppx.exe not found" }
+            if (-not (Test-Path $expectedSdk)) {
+              New-Item -ItemType Junction -Path $expectedSdk -Target $actualSdk.FullName
+            }
+          }
+
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: i18n-windows-${{ matrix.arch }}
+
+      - name: Bundle with official Windows script
+        shell: pwsh
+        run: script/bundle-windows.ps1 -Architecture ${{ matrix.arch }}
+
+      - name: Upload Windows release assets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: |
+            target/Zed-${{ matrix.arch }}.exe
+            target/zed-remote-server-windows-${{ matrix.arch }}.zip
+          if-no-files-found: ignore
+
+  build_bwrap:
+    needs: sync
+    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build static bwrap with official Nix target
+        run: nix build nixpkgs#pkgsStatic.bubblewrap -L
+
+      - name: Package bwrap
+        run: |
+          cp result/bin/bwrap bwrap-linux-${{ matrix.arch }}
+          chmod 755 bwrap-linux-${{ matrix.arch }}
+          gzip -f --stdout --best bwrap-linux-${{ matrix.arch }} > bwrap-linux-${{ matrix.arch }}.gz
+
+      - name: Upload bwrap release asset
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bwrap-${{ matrix.arch }}
+          path: bwrap-linux-${{ matrix.arch }}.gz
+          if-no-files-found: ignore
+
+  publish:
+    needs: [sync, bundle_linux, bundle_mac, bundle_windows, build_bwrap]
+    if: always() && needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      published: ${{ steps.release.outputs.published }}
+    steps:
+      - name: Download all available platform assets
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Validate and publish official asset set
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="i18n-$(date +%Y%m%d)-${{ needs.sync.outputs.tag_head }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "published=false" >> "$GITHUB_OUTPUT"
+          expected=(
+            Zed-aarch64.dmg Zed-x86_64.dmg
+            zed-linux-aarch64.tar.gz zed-linux-x86_64.tar.gz
+            bwrap-linux-aarch64.gz bwrap-linux-x86_64.gz
+            Zed-aarch64.exe Zed-x86_64.exe
+            zed-remote-server-macos-aarch64.gz zed-remote-server-macos-x86_64.gz
+            zed-remote-server-linux-aarch64.gz zed-remote-server-linux-x86_64.gz
+            zed-remote-server-windows-aarch64.zip zed-remote-server-windows-x86_64.zip
+          )
+          missing=()
+          for name in "${expected[@]}"; do
+            [ -f "release-artifacts/$name" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            printf '::warning::Missing assets; leaving Release unpublished: %s\n' "${missing[*]}"
+            exit 0
+          fi
+
+          # A published immutable Release cannot be edited. Re-runs of an already
+          # published tag are therefore successful no-ops; draft uploads remain
+          # replaceable until every official asset is present.
+          if release_json=$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft 2>/dev/null); then
+            if jq -e '.isDraft | not' <<<"$release_json" >/dev/null; then
+              echo "Release $TAG is already published; leaving it unchanged"
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            NOTES="Auto-synced from upstream and packaged with Zed's official bundling scripts. Interface Language: Settings > General > Interface Language (restart required). Unsigned or ad-hoc-signed packages are used unless signing credentials and identities are configured."
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --target "${{ needs.sync.outputs.head }}" \
+              --title "Zed i18n $TAG" \
+              --notes "$NOTES" \
+              --draft
+          fi
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/*
+          actual=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
+          for name in "${expected[@]}"; do
+            if ! grep -Fxq "$name" <<<"$actual"; then
+              echo "::error::Release asset missing after upload: $name"
+              exit 1
+            fi
+          done
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload combined artifact fallback
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zed-i18n-all-available
+          path: release-artifacts/*
+          if-no-files-found: ignore
+
+  email_report:
+    needs: [sync, bundle_linux, bundle_mac, bundle_windows, build_bwrap, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download sync report
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: i18n-sync-report
+          path: sync-report
 
       - name: Email report
-        if: always()
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
-          SYNC_EXIT: ${{ steps.sync.outputs.exit_code }}
-          BUILD_EXIT: ${{ steps.build.outputs.exit_code }}
-          RELEASE_TAG: ${{ steps.publish.outputs.tag }}
+          SYNC_EXIT: ${{ needs.sync.outputs.exit_code }}
+          SYNC_RESULT: ${{ needs.sync.result }}
+          LINUX_RESULT: ${{ needs.bundle_linux.result }}
+          MACOS_RESULT: ${{ needs.bundle_mac.result }}
+          WINDOWS_RESULT: ${{ needs.bundle_windows.result }}
+          BWRAP_RESULT: ${{ needs.build_bwrap.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          PUBLISHED: ${{ needs.publish.outputs.published }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
@@ -148,42 +430,48 @@ jobs:
           from email.message import EmailMessage
           from pathlib import Path
 
-          # Secrets may be unset. Skip gracefully instead of failing the job.
           required = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_TO"]
           missing = [name for name in required if not os.environ.get(name)]
           if missing:
               print(f"SMTP not configured (missing: {', '.join(missing)}); skipping email.")
               sys.exit(0)
 
-          sync_exit = os.environ.get("SYNC_EXIT") or "?"
-          build_exit = os.environ.get("BUILD_EXIT") or "?"
-          tag = os.environ.get("RELEASE_TAG") or ""
-          ok = sync_exit == "0" and build_exit == "0"
+          value = lambda name: os.environ.get(name) or "?"
+          build_results = [value(name) for name in ("LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "BWRAP_RESULT")]
+          ok = (
+              value("SYNC_RESULT") == "success"
+              and value("SYNC_EXIT") == "0"
+              and all(result == "success" for result in build_results)
+              and value("PUBLISHED") == "true"
+          )
           status = "SUCCESS" if ok else "FAILED"
-
-          report = Path("/tmp/i18n-report.md")
-          sync_table = report.read_text() if report.exists() else "(no sync report)"
+          tag = value("RELEASE_TAG")
+          report = Path("sync-report/i18n-report.md")
+          sync_table = report.read_text(encoding="utf-8") if report.exists() else "(no sync report)"
 
           body = "\n".join([
-              f"Zed i18n 自动同步与构建：{status}",
+              f"Zed i18n 自动同步与三平台构建：{status}",
               "",
-              f"同步结果：{sync_exit}",
-              f"编译结果：{build_exit}",
-              f"Release：{tag or '未发布'}",
-              f"详情：{os.environ.get('RUN_URL', '')}",
+              f"同步：{value('SYNC_RESULT')} (exit {value('SYNC_EXIT')})",
+              f"Linux：{value('LINUX_RESULT')}",
+              f"macOS：{value('MACOS_RESULT')}",
+              f"Windows：{value('WINDOWS_RESULT')}",
+              f"bwrap：{value('BWRAP_RESULT')}",
+              f"发布：{value('PUBLISH_RESULT')} (published={value('PUBLISHED')})",
+              f"Release：{tag if tag != '?' else '未发布'}",
+              f"详情：{value('RUN_URL')}",
               "",
               "同步检查明细：",
               sync_table,
           ])
           msg = EmailMessage()
-          msg["Subject"] = f"[Zed i18n] {status} - {tag or 'sync report'}"
+          msg["Subject"] = f"[Zed i18n] {status} - {tag if tag != '?' else 'sync report'}"
           msg["From"] = os.environ["SMTP_USER"]
           msg["To"] = os.environ["MAIL_TO"]
           msg.set_content(body)
 
           try:
-              raw_port = (os.environ.get("SMTP_PORT") or "587").strip()
-              port = int(raw_port)
+              port = int((os.environ.get("SMTP_PORT") or "587").strip())
               with smtplib.SMTP(os.environ["SMTP_HOST"], port, timeout=30) as smtp:
                   smtp.starttls()
                   smtp.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])

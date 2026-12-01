@@ -4,25 +4,28 @@
 
 ## 分支结构
 
-- `main`：初始 fork 基线，含最初的 i18n 提交（历史用途，不再更新）
+- `main`：默认分支，保留手动运行入口所需的 workflow；功能改动会同步至此分支
 - `i18n`：**工作分支**，自动合并上游并编译。所有 i18n 改动都在这里
 - `upstream/main`：指向 `zed-industries/zed`，只读跟踪源
 
-相对上游，`i18n` 分支只多出 11 个文件的差异（i18n crate、翻译表、三处接入点）。
+相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
 
 ## 自动化流程
 
 `.github/workflows/i18n-auto-build.yml` 定义流程：
 
-1. 检出 `i18n` 分支
-2. 拉取上游 `zed-industries/zed` 的 main
-3. 用 `i18n_sync.py` 合并：先 `git merge -X theirs` 接受上游，再**幂等重放**所有 i18n 注入点（Cargo.toml、main.rs、设置 UI、翻译表等），并生成 Markdown 检查报告
-4. 安装系统依赖与 Rust 工具链
-5. 下载并缓存 WebRTC 预编译库（125MB，避免重复下载）
-6. `cargo build --release --package zed --bin zed`
-7. 推送同步后的 `i18n` 分支
-8. 打包二进制并发布为 GitHub Release 资产
-9. **发送邮件反馈**（成功或失败都发），含同步检查明细、编译结果、Release 链接与运行日志地址
+1. 检出 `i18n` 分支并拉取上游 `zed-industries/zed` 的 main
+2. 用 `i18n_sync.py` 合并：先 `git merge -X theirs` 接受上游，再**幂等重放**所有 i18n 注入点，并生成 Markdown 检查报告
+3. 合并远端可能新增的提交后，先推送同步后的 `i18n` 分支，确保各平台 runner 检出同一份代码
+4. 按官方 `release.yml` 的矩阵并行构建 Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x86_64/aarch64
+5. 直接调用官方 `script/bundle-linux`、`script/bundle-mac`、`script/bundle-windows.ps1`；WebRTC 等依赖由官方构建链处理
+6. 按官方 Nix 目标 `nixpkgs#pkgsStatic.bubblewrap` 构建两种 Linux 架构的静态 bwrap
+7. 汇总并核验全部 14 个产物，以官方文件名上传到草稿 Release，再正式发布；单个平台失败不阻断其他平台的 artifact，但缺少任一资产时不发布残缺 Release
+8. **发送邮件反馈**（成功或失败都发），含同步检查明细、各平台结果、Release 标签与运行日志地址
+
+发布资产包括：`zed-linux-{x86_64,aarch64}.tar.gz`、`Zed-{x86_64,aarch64}.dmg`、`Zed-{x86_64,aarch64}.exe`、三平台各架构的 `zed-remote-server` 压缩包，以及 `bwrap-linux-{x86_64,aarch64}.gz`，共 14 个平台文件。GitHub 会附带给源代码和 Release 校验信息。
+
+为保持官方应用布局与资产命名，构建时临时使用 `stable` channel，不提交该临时改动。客户端的自动更新与远程服务器下载仍指向上游官方分发地址；如不希望客户端被上游版本覆盖，应在设置中关闭自动更新。发布出的 remote-server 可用于手动部署，尚未切换为从本 fork 自动分发。
 
 触发方式：
 
@@ -32,8 +35,8 @@
 ## 首次启用检查项
 
 1. **启用 Actions**：仓库 Settings → Actions → General → Workflow permissions，选择「Read and write permissions」，否则 `GITHUB_TOKEN` 无法推送分支和创建 Release。
-2. **确认 workflow 文件在 i18n 分支**：`.github/workflows/i18n-auto-build.yml` 已随提交推送到 `i18n` 分支。
-3. **WebRTC 下载**：Actions 的 Ubuntu runner 网络通常可直接下载 GitHub Release；若失败，`LK_CUSTOM_WEBRTC` 逻辑仍可用，需自行缓存 `/opt/webrtc`。
+2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml` 同时推送到 `main` 和 `i18n`，手动入口从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。
+3. **依赖与签名**：构建使用 GitHub 公共 runner，不依赖官方私有 runner、Sentry 或 blob store。默认情况下 macOS 使用 ad-hoc 签名且不公证，Windows 生成未签名安装包。官方 macOS 脚本绑定 Zed Industries 的签名身份与 provisioning profile，自有 Apple 证书还需调整这些身份配置；Windows 可按官方脚本配置 Azure 签名变量。
 4. **配置邮件 SMTP**：在仓库 Settings → Secrets and variables → Actions 添加以下 Secret，否则邮件步骤会跳过发送（不影响构建）：
 
    | Secret | 说明 | 示例 |
