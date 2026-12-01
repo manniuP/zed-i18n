@@ -347,21 +347,53 @@ jobs:
             zed-remote-server-linux-aarch64.gz zed-remote-server-linux-x86_64.gz
             zed-remote-server-windows-aarch64.zip zed-remote-server-windows-x86_64.zip
           )
+          is_expected() {
+            local candidate
+            for candidate in "${expected[@]}"; do
+              [ "$1" = "$candidate" ] && return 0
+            done
+            return 1
+          }
+          validate_remote_assets() {
+            local actual name
+            actual=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
+            for name in "${expected[@]}"; do
+              if ! grep -Fxq "$name" <<<"$actual"; then
+                echo "::error::Remote Release asset missing: $name"
+                return 1
+              fi
+            done
+            while IFS= read -r name; do
+              [ -z "$name" ] && continue
+              if ! is_expected "$name"; then
+                echo "::error::Unexpected Release asset: $name"
+                return 1
+              fi
+            done <<<"$actual"
+          }
+
           missing=()
+          unexpected=()
           for name in "${expected[@]}"; do
             [ -f "release-artifacts/$name" ] || missing+=("$name")
           done
-          if [ "${#missing[@]}" -ne 0 ]; then
+          shopt -s nullglob
+          for path in release-artifacts/*; do
+            is_expected "${path##*/}" || unexpected+=("${path##*/}")
+          done
+          if [ "${#missing[@]}" -ne 0 ] || [ "${#unexpected[@]}" -ne 0 ]; then
             printf '::warning::Missing assets; leaving Release unpublished: %s\n' "${missing[*]}"
+            printf '::warning::Unexpected local assets: %s\n' "${unexpected[*]}"
             exit 0
           fi
 
           # A published immutable Release cannot be edited. Re-runs of an already
-          # published tag are therefore successful no-ops; draft uploads remain
-          # replaceable until every official asset is present.
+          # published tag are therefore successful no-ops only after the exact
+          # remote asset set is verified. Draft uploads remain replaceable.
           if release_json=$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft 2>/dev/null); then
             if jq -e '.isDraft | not' <<<"$release_json" >/dev/null; then
-              echo "Release $TAG is already published; leaving it unchanged"
+              validate_remote_assets
+              echo "Release $TAG is already published with the exact asset set; leaving it unchanged"
               echo "published=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -376,13 +408,7 @@ jobs:
           fi
 
           gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/*
-          actual=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
-          for name in "${expected[@]}"; do
-            if ! grep -Fxq "$name" <<<"$actual"; then
-              echo "::error::Release asset missing after upload: $name"
-              exit 1
-            fi
-          done
+          validate_remote_assets
           gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
           echo "published=true" >> "$GITHUB_OUTPUT"
 
