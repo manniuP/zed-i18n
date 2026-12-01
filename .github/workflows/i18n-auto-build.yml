@@ -101,13 +101,25 @@ jobs:
           chmod +x release-artifacts/zed-i18n
           tar -czf release-artifacts/zed-i18n-linux-x64.tar.gz -C release-artifacts zed-i18n
           TAG="i18n-$(date +%Y%m%d)-${{ steps.sync.outputs.head }}"
+          echo "Creating release in repository: ${{ github.repository }}"
           gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "${{ github.repository }}" \
             --title "Zed i18n $TAG" \
             --notes "Auto-synced from upstream. Set ZED_I18N_LANG=zh-CN or use Settings > General > Interface Language (restart required)." \
-            release-artifacts/*
+            release-artifacts/* || echo "::warning::Release creation failed; artifact uploaded as fallback"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          git push origin i18n
+
+      - name: Upload artifact fallback
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zed-i18n-linux-x64
+          path: release-artifacts/zed-i18n-linux-x64.tar.gz
+          if-no-files-found: ignore
+
+      - name: Push synced branch
+        if: steps.sync.outputs.exit_code == '0'
+        run: git push origin i18n
 
       - name: Email report
         if: always()
