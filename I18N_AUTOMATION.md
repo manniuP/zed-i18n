@@ -1,0 +1,86 @@
+# Zed i18n 自动同步与构建
+
+本仓库通过 `i18n` 分支维护中文界面改动，并借助 GitHub Actions 自动跟随上游更新、编译、发布二进制。
+
+## 分支结构
+
+- `main`：默认分支，保留手动运行入口所需的 workflow；功能改动会同步至此分支
+- `i18n`：**工作分支兼模板**，每周合并上游 main。所有 i18n 改动都在这里
+- `i18n-release-vX.Y.Z`：从官方对应标签建立的独立 Release 分支，应用模板差异后构建，不混入更新的 main
+- `upstream/main`：指向 `zed-industries/zed`，只读跟踪源
+
+相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
+
+## 自动化流程
+
+`.github/workflows/i18n-auto-build.yml` 定义流程：
+
+1. 每周任务检出 `i18n`，用 `i18n_sync.py` 以 `git merge -X theirs` 合并上游 main，再**幂等重放**所有 i18n 注入点并生成检查报告
+2. Release 监听任务发现官方 `vX.Y.Z` 后，主流程从该标签建立 `i18n-release-vX.Y.Z`，通过三方补丁应用当前 `i18n` 模板相对其上游基线的差异，再以 `--reapply-only` 检查并提交；不会把较新的 main 混入旧 Release
+3. 推送本次源分支后，各平台固定检出其完整 SHA；周任务发布 `i18n-日期-提交号`，Release 任务发布与官方对应的 `vX.Y.Z-i18n`
+4. 按官方 `release.yml` 的矩阵并行构建 Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x86_64/aarch64
+5. 直接调用官方 `script/bundle-linux`、`script/bundle-mac`、`script/bundle-windows.ps1`；WebRTC 等依赖由官方构建链处理
+6. 按官方 Nix 目标 `nixpkgs#pkgsStatic.bubblewrap` 构建两种 Linux 架构的静态 bwrap
+7. 汇总并精确核验全部 14 个产物，以官方文件名上传到草稿 Release，再正式发布；单个平台失败不阻断其他平台的 artifact，但缺件或出现额外资产时不发布残缺 Release
+8. **发送邮件反馈**（成功或失败都发），含同步检查明细、各平台结果、Release 标签与运行日志地址
+
+发布资产包括：`zed-linux-{x86_64,aarch64}.tar.gz`、`Zed-{x86_64,aarch64}.dmg`、`Zed-{x86_64,aarch64}.exe`、三平台各架构的 `zed-remote-server` 压缩包，以及 `bwrap-linux-{x86_64,aarch64}.gz`，共 14 个平台文件。GitHub 会附带给源代码和 Release 校验信息。
+
+为保持官方应用布局与资产命名，构建时临时使用 `stable` channel，不提交该临时改动。客户端的自动更新与远程服务器下载仍指向上游官方分发地址；如不希望客户端被上游版本覆盖，应在设置中关闭自动更新。发布出的 remote-server 可用于手动部署，尚未切换为从本 fork 自动分发。
+
+触发方式：
+
+- 每周同步：每周一 UTC 03:00（北京时间 11:00）跟随上游 main
+- Release 监听：`i18n upstream release watch` 每小时第 17 分钟查询一次官方最新正式 Release；fork 无法直接接收其他仓库的 release 事件，因此采用轻量轮询，只有发现新版本或未完成草稿时才触发完整构建
+- 手动：GitHub 仓库 Actions 页面 → `i18n auto sync and build` → Run workflow；留空 `upstream_tag` 表示同步 main，填写 `vX.Y.Z` 表示跟随指定正式版
+
+## 首次启用检查项
+
+1. **启用 Actions**：仓库 Settings → Actions → General → Workflow permissions，选择「Read and write permissions」，否则 `GITHUB_TOKEN` 无法推送分支和创建 Release。
+2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml` 和 `i18n-release-watch.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。
+3. **依赖与签名**：构建使用 GitHub 公共 runner，不依赖官方私有 runner、Sentry 或 blob store。默认情况下 macOS 使用 ad-hoc 签名且不公证，Windows 生成未签名安装包。官方 macOS 脚本绑定 Zed Industries 的签名身份与 provisioning profile，自有 Apple 证书还需调整这些身份配置；Windows 可按官方脚本配置 Azure 签名变量。
+4. **配置邮件 SMTP**：在仓库 Settings → Secrets and variables → Actions 添加以下 Secret，否则邮件步骤会跳过发送（不影响构建）：
+
+   | Secret | 说明 | 示例 |
+   |---|---|---|
+   | `SMTP_HOST` | SMTP 服务器 | `smtp.gmail.com` |
+   | `SMTP_PORT` | 端口（TLS） | `587` |
+   | `SMTP_USER` | 发件邮箱 | `bot@example.com` |
+   | `SMTP_PASSWORD` | 邮箱授权码（非登录密码） | `xxxx xxxx xxxx xxxx` |
+   | `MAIL_TO` | 收件邮箱 | `you@example.com` |
+
+## 本地手动同步
+
+在已配置 upstream 的克隆中：
+
+```bash
+git checkout i18n
+python3 i18n_sync.py --ref main --report /tmp/i18n-report.md
+```
+
+脚本会：
+- 拉取上游并以 `-X theirs` 合并（冲突时一律取上游）
+- 幂等重放所有 i18n 注入点：每个点检查"已存在则跳过，缺失则按锚点插入"
+- `gpui_shared_string.rs` 若被上游重写导致翻译丢失，从 `i18n-patches/` 的备份恢复
+- 检查 `Cargo.lock` 中 zed_i18n 是否注册
+- 生成 Markdown 检查报告（`--report` 指定路径）
+- 无错误时自动提交；有错误时以退出码 1 结束并列出问题
+
+这种"接受上游 + 脚本重放"的方式，彻底避免了 `Cargo.toml`、`main.rs` 等高频变动文件的合并冲突。
+
+## 冲突处理
+
+- **Cargo.lock 冲突**：自动解决（上游依赖版本为准 + 重新注册 zed_i18n）
+- **代码文件冲突**：需人工介入。通常是上游改动了 `SharedString` 的 `From` 实现、`main.rs` 启动段，或 `Cargo.toml` 的 members/dependencies 段。解决后提交即可。
+
+## 语言设置
+
+编译产物默认英文。切换语言有三种方式：
+
+1. **图形界面**：Settings → General → General Settings → **Interface Language**，下拉选择 English / Chinese Simplified / Chinese Traditional / Japanese。**重启后生效**。
+2. 环境变量：`ZED_I18N_LANG=zh-CN`（优先级高于设置文件）
+3. 设置文件：`~/.config/zed/settings.json` 中加入 `"ui_language": "chinese_simplified"`（值来自 `UiLanguage` enum 的 snake_case 序列化）
+
+UI 下拉选项由 `UiLanguage` enum（`crates/settings_content/src/ui_language.rs`）驱动，注册在 General 设置页。语言在启动时初始化一次，修改后需重启 Zed；已创建的 `SharedString` 不会自动重译。
+
+翻译表位于 `crates/zed_i18n/locales/`，新增语言需：添加 JSON 文件 → 在 `zed_i18n.rs` 的 `LOCALES` 与 `include_str!` 分支注册 → 在 `UiLanguage` enum 加变体及其 `locale()` 映射 → 在 `normalize()` 加对应的 snake_case 别名。
