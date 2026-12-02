@@ -383,6 +383,35 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
+      - name: Flatten official asset paths
+        run: |
+          set -e
+          # upload-artifact preserves the least-common ancestor when several
+          # paths are uploaded. Linux/macOS therefore retain target/release or
+          # target/<triple>/release directories. Collect by the official asset
+          # name, reject duplicates, and normalize every file to the root.
+          expected=(
+            Zed-aarch64.dmg Zed-x86_64.dmg
+            zed-linux-aarch64.tar.gz zed-linux-x86_64.tar.gz
+            bwrap-linux-aarch64.gz bwrap-linux-x86_64.gz
+            Zed-aarch64.exe Zed-x86_64.exe
+            zed-remote-server-macos-aarch64.gz zed-remote-server-macos-x86_64.gz
+            zed-remote-server-linux-aarch64.gz zed-remote-server-linux-x86_64.gz
+            zed-remote-server-windows-aarch64.zip zed-remote-server-windows-x86_64.zip
+          )
+          for name in "${expected[@]}"; do
+            find release-artifacts -type f -name "$name" -print > "$RUNNER_TEMP/asset-matches"
+            mapfile -t matches < "$RUNNER_TEMP/asset-matches"
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one $name, found ${#matches[@]}"
+              exit 1
+            fi
+            if [ "${matches[0]}" != "release-artifacts/$name" ]; then
+              mv "${matches[0]}" "release-artifacts/$name"
+            fi
+          done
+          find release-artifacts -mindepth 1 -depth -type d -empty -delete
+
       - name: Validate and publish official asset set
         id: release
         env:
@@ -441,9 +470,9 @@ jobs:
             is_expected "${path##*/}" || unexpected+=("${path##*/}")
           done
           if [ "${#missing[@]}" -ne 0 ] || [ "${#unexpected[@]}" -ne 0 ]; then
-            printf '::warning::Missing assets; leaving Release unpublished: %s\n' "${missing[*]}"
-            printf '::warning::Unexpected local assets: %s\n' "${unexpected[*]}"
-            exit 0
+            printf '::error::Missing assets; leaving Release unpublished: %s\n' "${missing[*]}"
+            printf '::error::Unexpected local assets: %s\n' "${unexpected[*]}"
+            exit 1
           fi
 
           # A published immutable Release cannot be edited. Re-runs of an already
