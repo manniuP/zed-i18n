@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
+
 # Zed i18n
 
 基于 [Zed](https://github.com/zed-industries/zed) 的多语言界面本地化仓库，在保留上游编辑器功能的基础上，加入界面语言设置、欢迎页语言选择、运行时翻译以及自动同步和多平台发布流程。
