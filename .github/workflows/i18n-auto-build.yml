@@ -184,18 +184,15 @@ jobs:
           if-no-files-found: ignore
 
   bundle_mac:
+    # GitHub-hosted macOS arm64 capacity is frequently exhausted, and a job that
+    # cannot acquire a runner is cancelled after roughly 15 minutes. Requesting
+    # two arm64 jobs doubles the exposure to that failure mode. Build both
+    # architectures in a single Intel job instead, so only one runner is needed
+    # and the arm64 cross-compile uses the same SDK 26 toolchain.
     needs: sync
     if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
-    runs-on: macos-26
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
+    runs-on: macos-26-intel
+    timeout-minutes: 360
     env:
       CARGO_INCREMENTAL: 0
       ZED_CLIENT_CHECKSUM_SEED: ${{ secrets.ZED_CLIENT_CHECKSUM_SEED }}
@@ -226,19 +223,41 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: i18n-macos-${{ matrix.arch }}
+          key: i18n-macos-intel-both
 
-      - name: Bundle with official macOS script
-        run: ./script/bundle-mac ${{ matrix.target }}
+      - name: Bundle aarch64
+        run: ./script/bundle-mac aarch64-apple-darwin
 
-      - name: Upload macOS release assets
+      - name: Upload aarch64 release assets
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos-${{ matrix.arch }}
+          name: release-macos-aarch64
           path: |
-            target/${{ matrix.target }}/release/Zed-${{ matrix.arch }}.dmg
-            target/zed-remote-server-macos-${{ matrix.arch }}.gz
+            target/aarch64-apple-darwin/release/Zed-aarch64.dmg
+            target/zed-remote-server-macos-aarch64.gz
+          if-no-files-found: ignore
+
+      # The runner image only exposes a small SSD, and a Zed release tree for one
+      # architecture is several gigabytes. Drop the first arch after its assets
+      # are uploaded so the second build has room to link.
+      - name: Free disk before the second architecture
+        if: always()
+        run: |
+          rm -rf target/aarch64-apple-darwin
+          df -h /
+
+      - name: Bundle x86_64
+        run: ./script/bundle-mac x86_64-apple-darwin
+
+      - name: Upload x86_64 release assets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-x86_64
+          path: |
+            target/x86_64-apple-darwin/release/Zed-x86_64.dmg
+            target/zed-remote-server-macos-x86_64.gz
           if-no-files-found: ignore
 
   bundle_windows:

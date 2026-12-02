@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 FORK_WORKFLOWS = {
     "i18n-auto-build.yml",
+    "i18n-build-retry.yml",
     "i18n-release-recover.yml",
     "i18n-release-watch.yml",
     "i18n-special-build.yml",
@@ -29,6 +30,7 @@ FORK_WORKFLOWS = {
 # on the weekly branch must never leak into that release.
 TEMPLATE_PATHS = [
     ".github/workflows/i18n-auto-build.yml",
+    ".github/workflows/i18n-build-retry.yml",
     ".github/workflows/i18n-release-recover.yml",
     ".github/workflows/i18n-release-watch.yml",
     ".github/workflows/i18n-special-build.yml",
