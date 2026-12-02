@@ -1,48 +1,133 @@
-# Zed
+# Zed i18n
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+基于 [Zed](https://github.com/zed-industries/zed) 的多语言界面本地化仓库，在保留上游编辑器功能的基础上，加入界面语言设置、欢迎页语言选择、运行时翻译以及自动同步和多平台发布流程。
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+> 本项目是社区维护的非官方分支，不是 Zed Industries 官方发行版。
 
----
+## 功能概览
 
-### Installation
+- 支持 English、简体中文、繁體中文、日本語、Français、Русский、Español、Português 和 Latina。
+- 可在欢迎页或设置页选择界面语言，重启后生效。
+- 未收录的文本自动回退为英文，不影响编辑器功能。
+- 每周同步上游 `main`，自动重放本地化改动。
+- 跟随官方正式 Release，构建对应的 `vX.Y.Z-i18n` 版本。
+- 复用 Zed 官方打包脚本，生成 Linux、macOS 和 Windows 发布资产。
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+## 下载与安装
 
-Other platforms are not yet available:
+请从本仓库的 [Releases](https://github.com/manniuP/zed-i18n/releases) 页面下载对应平台和架构的安装包。
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+| 平台 | 架构 | 正式 Release 文件 |
+|---|---|---|
+| Linux | x86_64、aarch64 | `zed-linux-<架构>.tar.gz` |
+| macOS | x86_64、aarch64 | `Zed-<架构>.dmg` |
+| Windows | x86_64、aarch64 | `Zed-<架构>.exe` |
 
-### Developing Zed
+Release 还包含三平台的 `zed-remote-server` 和 Linux 的 `bwrap` 文件，共 14 个官方命名的发布资产。
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+注意：
 
-### Contributing
+- Actions 页面中的 artifact 下载后会是 ZIP 外包装，它不是正式安装包；请优先使用 Releases 页面中的上述文件。
+- Windows 的 `.exe` 是 Inno Setup 安装器，不是 MSI；Linux 官方打包格式为 `.tar.gz`，不是 DEB 或 RPM。
+- 默认构建中，macOS 使用 ad-hoc 签名且不公证，Windows 安装器未签名，系统可能显示安全提示。
+- 客户端的自动更新仍指向上游官方服务。如不希望被官方版本覆盖，请在设置中关闭自动更新。
+- Linux 构建基于 Ubuntu 24.04 公共运行器；较旧发行版需要确认 glibc 和系统依赖是否满足要求。
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+## 界面语言
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+| 语言 | 区域代码 | `ui_language` 设置值 | 当前覆盖情况 |
+|---|---|---|---|
+| English | `en` | `english` | 默认语言 |
+| 简体中文 | `zh-CN` | `chinese_simplified` | 2947 条翻译 |
+| 繁體中文 | `zh-TW` | `chinese_traditional` | 68 条基础翻译 |
+| 日本語 | `ja` | `japanese` | 68 条基础翻译 |
+| Français | `fr` | `french` | 68 条基础翻译 |
+| Русский | `ru` | `russian` | 68 条基础翻译 |
+| Español | `es` | `spanish` | 68 条基础翻译 |
+| Português | `pt` | `portuguese` | 68 条基础翻译 |
+| Latina | `la` | `latin` | 68 条基础翻译 |
 
-### Licensing
+词条数量会随翻译表更新。除英语外的语言均支持未翻译文本回退为英文。
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+### 通过图形界面切换
 
-License information for third party dependencies must be correctly provided for CI to pass.
+1. 打开 **Settings → General → General Settings → Interface Language**。
+2. 选择所需语言。
+3. 重启 Zed。
 
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
+首次启动时，也可以直接在欢迎页的语言区域选择界面语言。
 
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
+### 通过设置文件切换
 
-## Sponsorship
+在 Zed 的 `settings.json` 中加入：
 
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
+```json
+{
+  "ui_language": "chinese_simplified"
+}
+```
 
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+### 通过环境变量切换
+
+```bash
+ZED_I18N_LANG=zh-CN zed
+```
+
+环境变量优先级高于设置文件；未设置任何语言时默认使用英语。语言在启动时初始化，修改后需要重启。
+
+## 自动同步与发布
+
+| 触发方式 | 行为 | 发布标签 |
+|---|---|---|
+| 每周一 11:00（北京时间） | 合并上游 `main`，重放本地化改动并构建 | `i18n-日期-提交号` |
+| 每小时检查官方正式 Release | 发现新版本后，从对应官方标签构建 | `vX.Y.Z-i18n` |
+| 手动运行主工作流 | 同步 `main` 或构建指定官方版本 | 由运行模式决定 |
+
+官方版本构建使用独立分支和白名单模板补丁，不会把较新的上游 `main` 混入旧版本。14 个发布资产全部生成并通过精确校验后，工作流才会正式发布；缺件时会明确失败并保留可用于排查的 artifact。
+
+手动运行时：
+
+- `i18n auto sync and build`：`upstream_tag` 留空表示同步上游 `main`；填写 `v1.30.2` 这类版本号表示构建指定正式版。
+- `i18n upstream release watch`：查询官方最新正式版，并按需派发完整构建。
+
+完整调度、SMTP 邮件配置、分支结构和故障处理见 [I18N_AUTOMATION.md](./I18N_AUTOMATION.md)。
+
+## 本地验证
+
+```bash
+# 检查同步脚本及本地化注入点，不拉取、合并或提交
+python3 i18n_sync.py --check --report /tmp/i18n-report.md
+
+# 单线程运行翻译运行时测试
+cargo test -p zed_i18n -- --test-threads=1
+```
+
+主要维护文件：
+
+| 路径 | 用途 |
+|---|---|
+| `crates/zed_i18n/` | 翻译运行时与各语言 JSON 翻译表 |
+| `crates/settings_content/src/ui_language.rs` | 界面语言枚举及区域代码映射 |
+| `crates/onboarding/src/basics_page.rs` | 欢迎页语言选择 |
+| `i18n-patches/` | 易受上游覆盖影响的接入点备份 |
+| `i18n_sync.py` | 上游同步、模板应用、幂等重放和检查 |
+| `.github/workflows/i18n-auto-build.yml` | 多平台构建与 Release 发布 |
+| `.github/workflows/i18n-release-watch.yml` | 官方正式 Release 监听 |
+
+上游构建说明：
+
+- [Linux](./docs/src/development/linux.md)
+- [macOS](./docs/src/development/macos.md)
+- [Windows](./docs/src/development/windows.md)
+
+## 贡献与问题反馈
+
+本地化问题请优先在本仓库提交 Issue，并附上界面截图、原文、当前语言和 Zed 版本。新增或修正翻译时，请编辑 `crates/zed_i18n/locales/` 中对应的 JSON 文件，不要翻译 action ID、设置键、JSON 字段或协议标识符。
+
+Zed 上游功能的问题和贡献请参考 [上游贡献指南](./CONTRIBUTING.md)。
+
+## 上游与许可
+
+本项目持续跟踪 [zed-industries/zed](https://github.com/zed-industries/zed)。Zed 由 Zed Industries, Inc. 开发；原始商标、项目名称及相关权利归各自所有者。
+
+源代码主要采用 [GPL-3.0-or-later](./LICENSE-GPL)，标明为 Apache-2.0 的组件采用 [Apache-2.0](./LICENSE-APACHE)。第三方依赖的许可信息保留在相应源码和发布包中。
