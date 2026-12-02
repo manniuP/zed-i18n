@@ -119,7 +119,6 @@ fragment BoardItem on ProjectV2Item {
   }
   content {
     ... on PullRequest {
-      __typename
       id
       number
       state

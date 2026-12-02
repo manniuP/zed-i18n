@@ -224,57 +224,34 @@ impl Database {
         expected_room_id: Option<RoomId>,
         user_id: UserId,
     ) -> Result<Option<TransactionGuard<proto::Room>>> {
-        let pending_call_filter = || {
+        self.optional_room_transaction(|tx| async move {
             let mut filter = Condition::all()
                 .add(room_participant::Column::UserId.eq(user_id))
                 .add(room_participant::Column::AnsweringConnectionId.is_null());
             if let Some(room_id) = expected_room_id {
                 filter = filter.add(room_participant::Column::RoomId.eq(room_id));
             }
-            filter
-        };
+            let participant = room_participant::Entity::find()
+                .filter(filter)
+                .one(&*tx)
+                .await?;
 
-        self.optional_room_transaction(
-            || async move {
-                let participant = room_participant::Entity::find()
-                    .filter(pending_call_filter())
-                    .one(&self.pool)
-                    .await?;
+            let participant = if let Some(participant) = participant {
+                participant
+            } else if expected_room_id.is_some() {
+                return Err(anyhow!("could not find call to decline"))?;
+            } else {
+                return Ok(None);
+            };
 
-                if let Some(participant) = participant {
-                    Ok(Some(participant.room_id))
-                } else if expected_room_id.is_some() {
-                    Err(anyhow!("could not find call to decline"))?
-                } else {
-                    Ok(None)
-                }
-            },
-            |room_id, tx| async move {
-                let participant = room_participant::Entity::find()
-                    .filter(pending_call_filter())
-                    .one(&*tx)
-                    .await?;
+            let room_id = participant.room_id;
+            room_participant::Entity::delete(participant.into_active_model())
+                .exec(&*tx)
+                .await?;
 
-                let participant = if let Some(participant) = participant {
-                    participant
-                } else if expected_room_id.is_some() {
-                    return Err(anyhow!("could not find call to decline"))?;
-                } else {
-                    return Ok(OptionalRoomTransaction::Done(None));
-                };
-
-                if participant.room_id != room_id {
-                    return Ok(OptionalRoomTransaction::Retry(participant.room_id));
-                }
-
-                room_participant::Entity::delete(participant.into_active_model())
-                    .exec(&*tx)
-                    .await?;
-
-                let room = self.get_room(room_id, &tx).await?;
-                Ok(OptionalRoomTransaction::Done(Some(room)))
-            },
-        )
+            let room = self.get_room(room_id, &tx).await?;
+            Ok(Some((room_id, room)))
+        })
         .await
     }
 
@@ -930,184 +907,169 @@ impl Database {
         &self,
         connection: ConnectionId,
     ) -> Result<Option<TransactionGuard<LeftRoom>>> {
-        let participant_filter = || {
-            Condition::all()
-                .add(room_participant::Column::AnsweringConnectionId.eq(connection.id as i32))
-                .add(
-                    room_participant::Column::AnsweringConnectionServerId
-                        .eq(connection.owner_id as i32),
+        self.optional_room_transaction(|tx| async move {
+            let leaving_participant = room_participant::Entity::find()
+                .filter(
+                    Condition::all()
+                        .add(
+                            room_participant::Column::AnsweringConnectionId
+                                .eq(connection.id as i32),
+                        )
+                        .add(
+                            room_participant::Column::AnsweringConnectionServerId
+                                .eq(connection.owner_id as i32),
+                        ),
                 )
-        };
+                .one(&*tx)
+                .await?;
 
-        let left_room = self
-            .optional_room_transaction(
-                || async move {
-                    Ok(room_participant::Entity::find()
-                        .filter(participant_filter())
-                        .one(&self.pool)
-                        .await?
-                        .map(|participant| participant.room_id))
-                },
-                |room_id, tx| async move {
-                    let leaving_participant = room_participant::Entity::find()
-                        .filter(participant_filter())
-                        .one(&*tx)
-                        .await?;
+            if let Some(leaving_participant) = leaving_participant {
+                // Leave room.
+                let room_id = leaving_participant.room_id;
+                room_participant::Entity::delete_by_id(leaving_participant.id)
+                    .exec(&*tx)
+                    .await?;
 
-                    let Some(leaving_participant) = leaving_participant else {
-                        return Ok(OptionalRoomTransaction::Done(None));
-                    };
+                // Cancel pending calls initiated by the leaving user.
+                let called_participants = room_participant::Entity::find()
+                    .filter(
+                        Condition::all()
+                            .add(
+                                room_participant::Column::CallingUserId
+                                    .eq(leaving_participant.user_id),
+                            )
+                            .add(room_participant::Column::AnsweringConnectionId.is_null()),
+                    )
+                    .all(&*tx)
+                    .await?;
+                room_participant::Entity::delete_many()
+                    .filter(
+                        room_participant::Column::Id
+                            .is_in(called_participants.iter().map(|participant| participant.id)),
+                    )
+                    .exec(&*tx)
+                    .await?;
+                let canceled_calls_to_user_ids = called_participants
+                    .into_iter()
+                    .map(|participant| participant.user_id)
+                    .collect();
 
-                    if leaving_participant.room_id != room_id {
-                        return Ok(OptionalRoomTransaction::Retry(leaving_participant.room_id));
-                    }
-
-                    room_participant::Entity::delete_by_id(leaving_participant.id)
-                        .exec(&*tx)
-                        .await?;
-
-                    let called_participants = room_participant::Entity::find()
-                        .filter(
-                            Condition::all()
-                                .add(
-                                    room_participant::Column::CallingUserId
-                                        .eq(leaving_participant.user_id),
-                                )
-                                .add(room_participant::Column::AnsweringConnectionId.is_null()),
-                        )
-                        .all(&*tx)
-                        .await?;
-                    room_participant::Entity::delete_many()
-                        .filter(
-                            room_participant::Column::Id.is_in(
-                                called_participants.iter().map(|participant| participant.id),
+                // Detect left projects.
+                #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
+                enum QueryProjectIds {
+                    ProjectId,
+                }
+                let project_ids: Vec<ProjectId> = project_collaborator::Entity::find()
+                    .select_only()
+                    .column_as(
+                        project_collaborator::Column::ProjectId,
+                        QueryProjectIds::ProjectId,
+                    )
+                    .filter(
+                        Condition::all()
+                            .add(
+                                project_collaborator::Column::ConnectionId.eq(connection.id as i32),
+                            )
+                            .add(
+                                project_collaborator::Column::ConnectionServerId
+                                    .eq(connection.owner_id as i32),
                             ),
-                        )
-                        .exec(&*tx)
-                        .await?;
-                    let canceled_calls_to_user_ids = called_participants
-                        .into_iter()
-                        .map(|participant| participant.user_id)
-                        .collect();
+                    )
+                    .into_values::<_, QueryProjectIds>()
+                    .all(&*tx)
+                    .await?;
 
-                    #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
-                    enum QueryProjectIds {
-                        ProjectId,
+                let mut left_projects = HashMap::default();
+                let mut collaborators = project_collaborator::Entity::find()
+                    .filter(project_collaborator::Column::ProjectId.is_in(project_ids))
+                    .stream(&*tx)
+                    .await?;
+
+                while let Some(collaborator) = collaborators.next().await {
+                    let collaborator = collaborator?;
+                    let left_project =
+                        left_projects
+                            .entry(collaborator.project_id)
+                            .or_insert(LeftProject {
+                                id: collaborator.project_id,
+                                connection_ids: Default::default(),
+                                should_unshare: false,
+                            });
+
+                    let collaborator_connection_id = collaborator.connection();
+                    if collaborator_connection_id != connection {
+                        left_project.connection_ids.push(collaborator_connection_id);
                     }
-                    let project_ids = project_collaborator::Entity::find()
-                        .select_only()
-                        .column_as(
-                            project_collaborator::Column::ProjectId,
-                            QueryProjectIds::ProjectId,
-                        )
-                        .filter(
-                            Condition::all()
-                                .add(
-                                    project_collaborator::Column::ConnectionId
-                                        .eq(connection.id as i32),
-                                )
-                                .add(
-                                    project_collaborator::Column::ConnectionServerId
-                                        .eq(connection.owner_id as i32),
-                                ),
-                        )
-                        .into_values::<ProjectId, QueryProjectIds>()
-                        .all(&*tx)
-                        .await?;
 
-                    let mut left_projects = HashMap::default();
-                    let mut collaborators = project_collaborator::Entity::find()
-                        .filter(project_collaborator::Column::ProjectId.is_in(project_ids))
-                        .stream(&*tx)
-                        .await?;
-
-                    while let Some(collaborator) = collaborators.next().await {
-                        let collaborator = collaborator?;
-                        let left_project =
-                            left_projects
-                                .entry(collaborator.project_id)
-                                .or_insert(LeftProject {
-                                    id: collaborator.project_id,
-                                    connection_ids: Vec::new(),
-                                    should_unshare: false,
-                                });
-
-                        let collaborator_connection_id = collaborator.connection();
-                        if collaborator_connection_id != connection {
-                            left_project.connection_ids.push(collaborator_connection_id);
-                        }
-
-                        if collaborator.is_host && collaborator.connection() == connection {
-                            left_project.should_unshare = true;
-                        }
+                    if collaborator.is_host && collaborator.connection() == connection {
+                        left_project.should_unshare = true;
                     }
-                    drop(collaborators);
+                }
+                drop(collaborators);
 
-                    project_collaborator::Entity::delete_many()
-                        .filter(
-                            Condition::all()
-                                .add(
-                                    project_collaborator::Column::ConnectionId
-                                        .eq(connection.id as i32),
-                                )
-                                .add(
-                                    project_collaborator::Column::ConnectionServerId
-                                        .eq(connection.owner_id as i32),
-                                ),
-                        )
-                        .exec(&*tx)
-                        .await?;
-
-                    follower::Entity::delete_many()
-                        .filter(
-                            Condition::all().add(
-                                follower::Column::FollowerConnectionId.eq(connection.id as i32),
+                // Leave projects.
+                project_collaborator::Entity::delete_many()
+                    .filter(
+                        Condition::all()
+                            .add(
+                                project_collaborator::Column::ConnectionId.eq(connection.id as i32),
+                            )
+                            .add(
+                                project_collaborator::Column::ConnectionServerId
+                                    .eq(connection.owner_id as i32),
                             ),
-                        )
-                        .exec(&*tx)
-                        .await?;
+                    )
+                    .exec(&*tx)
+                    .await?;
 
-                    project::Entity::delete_many()
-                        .filter(
-                            Condition::all()
-                                .add(project::Column::RoomId.eq(room_id))
-                                .add(project::Column::HostConnectionId.eq(connection.id as i32))
-                                .add(
-                                    project::Column::HostConnectionServerId
-                                        .eq(connection.owner_id as i32),
-                                ),
-                        )
-                        .exec(&*tx)
-                        .await?;
+                follower::Entity::delete_many()
+                    .filter(
+                        Condition::all()
+                            .add(follower::Column::FollowerConnectionId.eq(connection.id as i32)),
+                    )
+                    .exec(&*tx)
+                    .await?;
 
-                    let (channel, room) = self.get_channel_room(room_id, &tx).await?;
-                    let deleted = if room.participants.is_empty() {
-                        let result = room::Entity::delete_by_id(room_id).exec(&*tx).await?;
-                        result.rows_affected > 0
-                    } else {
-                        false
-                    };
+                // Unshare projects.
+                project::Entity::delete_many()
+                    .filter(
+                        Condition::all()
+                            .add(project::Column::RoomId.eq(room_id))
+                            .add(project::Column::HostConnectionId.eq(connection.id as i32))
+                            .add(
+                                project::Column::HostConnectionServerId
+                                    .eq(connection.owner_id as i32),
+                            ),
+                    )
+                    .exec(&*tx)
+                    .await?;
 
-                    let left_room = LeftRoom {
-                        room,
-                        channel,
-                        left_projects,
-                        canceled_calls_to_user_ids,
-                        deleted,
-                    };
+                let (channel, room) = self.get_channel_room(room_id, &tx).await?;
+                let deleted = if room.participants.is_empty() {
+                    let result = room::Entity::delete_by_id(room_id).exec(&*tx).await?;
+                    result.rows_affected > 0
+                } else {
+                    false
+                };
 
-                    Ok(OptionalRoomTransaction::Done(Some(left_room)))
-                },
-            )
-            .await?;
+                let left_room = LeftRoom {
+                    room,
+                    channel,
+                    left_projects,
+                    canceled_calls_to_user_ids,
+                    deleted,
+                };
 
-        if let Some(left_room) = &left_room
-            && left_room.room.participants.is_empty()
-        {
-            self.rooms.remove(&RoomId::from_proto(left_room.room.id));
-        }
+                if left_room.room.participants.is_empty() {
+                    self.rooms.remove(&room_id);
+                }
 
-        Ok(left_room)
+                Ok(Some((room_id, left_room)))
+            } else {
+                Ok(None)
+            }
+        })
+        .await
     }
 
     /// Updates the location of a participant in the given room.
