@@ -11,7 +11,7 @@
 
 相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
 
-仓库保留 `i18n-auto-build.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 三个工作流。上游的测试、部署、社区机器人及官方发布工作流全部移除；同步脚本会在每次合并或模板重放时再次清理，避免上游更新将其恢复。官方 `script/bundle-*` 打包脚本仍保留并用于构建。
+仓库保留 `i18n-auto-build.yml`、`i18n-release-recover.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 四个工作流。上游的测试、部署、社区机器人及官方发布工作流全部移除；同步脚本会在每次合并或模板重放时再次清理，避免上游更新将其恢复。官方 `script/bundle-*` 打包脚本仍保留并用于构建。
 
 ## 自动化流程
 
@@ -36,6 +36,12 @@
 - Release 监听：`i18n upstream release watch` 每小时第 17 分钟查询一次官方最新正式 Release；fork 无法直接接收其他仓库的 release 事件，因此采用轻量轮询，只有发现新版本或未完成草稿时才触发完整构建
 - 手动：GitHub 仓库 Actions 页面 → `i18n auto sync and build` → Run workflow；留空 `upstream_tag` 表示同步 main，填写 `vX.Y.Z` 表示跟随指定正式版
 
+## 复用已有产物恢复 Release
+
+`.github/workflows/i18n-release-recover.yml` 只有手动入口，用于构建矩阵已经成功、只有 Release API 发布失败的情况。它从指定旧运行下载 `release-*` artifact，放平目录并精确校验 14 个官方资产，再通过 `RELEASE_TOKEN` 创建草稿、上传、远端复核并正式发布；没有同步或编译任务，也不会重新运行三平台矩阵。
+
+输入包括旧运行 ID、目标 Release 标签和旧运行实际构建的完整源码 SHA。对于运行 `46811000208`，默认已填入 `v1.30.2-i18n` 和 `e1382ace158506238317f0dfed4bdeac73224765`，直接运行即可。修改默认分支上的工作流后，旧运行的 **Re-run failed jobs** 仍使用原工作流快照；恢复入口会读取新配置，因此不需要为换用 `RELEASE_TOKEN` 而重新编译。
+
 ## 实验性特殊构建
 
 `.github/workflows/i18n-special-build.yml` 只有手动入口，不参与每周同步和官方 Release 跟随，避免 QEMU 架构模拟显著延长常规构建。
@@ -51,7 +57,7 @@ Android PAD（`androidPAD.apk`）、iPadOS（`IPAD.ipa`）、鸿蒙 PAD/桌面�
 ## 首次启用检查项
 
 1. **启用 Actions**：仓库 Settings → Actions → General → Workflow permissions，选择「Read and write permissions」，否则 `GITHUB_TOKEN` 无法推送分支和创建 Release。
-2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；主工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。特殊构建使用独立预发布标签，不修改正式版资产集合。
+2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml`、`i18n-release-recover.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；主工作流及恢复入口已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。特殊构建使用独立预发布标签，不修改正式版资产集合。
 3. **依赖与签名**：构建使用 GitHub 公共 runner，不依赖官方私有 runner、Sentry 或 blob store。默认情况下 macOS 使用 ad-hoc 签名且不公证，Windows 生成未签名安装包。官方 macOS 脚本绑定 Zed Industries 的签名身份与 provisioning profile，自有 Apple 证书还需调整这些身份配置；Windows 可按官方脚本配置 Azure 签名变量。
 4. **配置邮件 SMTP**：在仓库 Settings → Secrets and variables → Actions 添加以下 Secret，否则邮件步骤会跳过发送（不影响构建）：
 
