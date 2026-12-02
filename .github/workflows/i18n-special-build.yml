@@ -36,7 +36,6 @@ jobs:
 
   bundle_special_linux:
     needs: prepare
-    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -103,6 +102,10 @@ jobs:
             "$TARGET_IMAGE" \
             bash -euxo pipefail -c '
               ./script/linux
+              # The root container must trust the runner-owned mounted checkout.
+              # Without this, the first git rev-parse in bundle-linux exits with 128.
+              git config --global --add safe.directory /workspace
+              git rev-parse HEAD
               source "$HOME/.cargo/env"
               rustup show
               ./script/download-wasi-sdk

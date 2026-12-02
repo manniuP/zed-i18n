@@ -46,7 +46,19 @@ jobs:
           grep -Eq '^[0-9]+$' <<<"$RUN_ID"
           grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-i18n$' <<<"$TAG"
           grep -Eq '^[0-9a-f]{40}$' <<<"$TARGET"
-          gh api "repos/${{ github.repository }}" >/dev/null
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::RELEASE_TOKEN is empty. Add it under repository Settings > Secrets and variables > Actions > Secrets."
+            exit 2
+          fi
+          echo "RELEASE_TOKEN is present; checking repository access"
+          if ! gh auth status; then
+            echo "::error::RELEASE_TOKEN authentication failed. Use a valid classic PAT with repo scope or a fine-grained PAT for this repository with Contents: Read and write."
+            exit 3
+          fi
+          if ! gh api "repos/${{ github.repository }}" --jq '.full_name + " access confirmed"'; then
+            echo "::error::RELEASE_TOKEN cannot access ${{ github.repository }}. Select this repository in the PAT and grant Contents: Read and write."
+            exit 4
+          fi
 
       - name: Download existing platform artifacts
         uses: actions/download-artifact@v4
