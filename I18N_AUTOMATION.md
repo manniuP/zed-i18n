@@ -11,7 +11,7 @@
 
 相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
 
-仓库只保留 `i18n-auto-build.yml` 和 `i18n-release-watch.yml` 两个工作流。上游的测试、部署、社区机器人及官方发布工作流全部移除；同步脚本会在每次合并或模板重放时再次清理，避免上游更新将其恢复。官方 `script/bundle-*` 打包脚本仍保留并用于构建。
+仓库保留 `i18n-auto-build.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 三个工作流。上游的测试、部署、社区机器人及官方发布工作流全部移除；同步脚本会在每次合并或模板重放时再次清理，避免上游更新将其恢复。官方 `script/bundle-*` 打包脚本仍保留并用于构建。
 
 ## 自动化流程
 
@@ -36,10 +36,22 @@
 - Release 监听：`i18n upstream release watch` 每小时第 17 分钟查询一次官方最新正式 Release；fork 无法直接接收其他仓库的 release 事件，因此采用轻量轮询，只有发现新版本或未完成草稿时才触发完整构建
 - 手动：GitHub 仓库 Actions 页面 → `i18n auto sync and build` → Run workflow；留空 `upstream_tag` 表示同步 main，填写 `vX.Y.Z` 表示跟随指定正式版
 
+## 实验性特殊构建
+
+`.github/workflows/i18n-special-build.yml` 只有手动入口，不参与每周同步和官方 Release 跟随，避免 QEMU 架构模拟显著延长常规构建。
+
+- `loongarch64-linux.tar.gz`：在 `ghcr.io/loong64/debian:trixie-slim` 的 `linux/loong64` 用户态中运行官方 `script/linux` 和 `script/bundle-linux --skip-sentry`。只面向 Debian 系、glibc 生产环境，不考虑 RPM、Arch、Alpine/musl 或旧世界 ABI 兼容。
+- `riscv64-linux.tar.gz`：在 `debian:trixie-slim` 的 `linux/riscv64` 用户态中调用同一套官方脚本。
+- 两种构建均使用 QEMU，单个任务最长 360 分钟，失败互不影响；成功的 tar 包独立上传 artifact，并汇总到 `special-*` 预发布 Release。按需求不执行安装、启动或真机验证。
+- 特殊包不改变正式 Release 的精确 14 项资产规则。官方包与特殊包使用不同标签，避免不可变 Release 和资产集合校验互相冲突。
+- WebRTC、GUI 原生库等依赖若尚未支持目标架构，任务会保留真实编译错误；不会上传空文件或把其他架构二进制改名冒充目标包。
+
+Android PAD（`androidPAD.apk`）、iPadOS（`IPAD.ipa`）、鸿蒙 PAD/桌面（`harmonyOS-PAD.hap`、`harmonyOS-Desktop.hap`）目前只有预检报告，不生成安装包。仓库缺少完整 Android/鸿蒙应用工程；iOS 仅有 GPUI 示例后端，不是 Zed 编辑器。后续必须先完成相应平台移植，再接入 Gradle、Xcode 或 DevEco 的真实打包链路。
+
 ## 首次启用检查项
 
 1. **启用 Actions**：仓库 Settings → Actions → General → Workflow permissions，选择「Read and write permissions」，否则 `GITHUB_TOKEN` 无法推送分支和创建 Release。
-2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml` 和 `i18n-release-watch.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。
+2. **确认 workflow 文件在默认分支**：`.github/workflows/i18n-auto-build.yml`、`i18n-release-watch.yml` 和 `i18n-special-build.yml` 同时推送到 `main` 和 `i18n`，手动入口及定时任务从默认分支读取。若需与官方一致的不可变 Release/Release attestation，在仓库 Release 设置中启用 **Immutable releases**；主工作流已按“草稿 → 上传并核验 → 发布”的顺序兼容该设置。特殊构建使用独立预发布标签，不修改正式版资产集合。
 3. **依赖与签名**：构建使用 GitHub 公共 runner，不依赖官方私有 runner、Sentry 或 blob store。默认情况下 macOS 使用 ad-hoc 签名且不公证，Windows 生成未签名安装包。官方 macOS 脚本绑定 Zed Industries 的签名身份与 provisioning profile，自有 Apple 证书还需调整这些身份配置；Windows 可按官方脚本配置 Azure 签名变量。
 4. **配置邮件 SMTP**：在仓库 Settings → Secrets and variables → Actions 添加以下 Secret，否则邮件步骤会跳过发送（不影响构建）：
 

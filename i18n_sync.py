@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-FORK_WORKFLOWS = {"i18n-auto-build.yml", "i18n-release-watch.yml"}
+FORK_WORKFLOWS = {
+    "i18n-auto-build.yml",
+    "i18n-release-watch.yml",
+    "i18n-special-build.yml",
+}
 
 # Files intentionally maintained by the fork. When following an official tag,
 # only these paths are taken from the i18n template; unrelated upstream commits
@@ -25,6 +29,7 @@ FORK_WORKFLOWS = {"i18n-auto-build.yml", "i18n-release-watch.yml"}
 TEMPLATE_PATHS = [
     ".github/workflows/i18n-auto-build.yml",
     ".github/workflows/i18n-release-watch.yml",
+    ".github/workflows/i18n-special-build.yml",
     "Cargo.lock",
     "Cargo.toml",
     "I18N_AUTOMATION.md",
