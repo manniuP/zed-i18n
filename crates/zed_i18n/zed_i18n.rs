@@ -46,8 +46,14 @@ static TABLES: [std::sync::OnceLock<Table>; 8] = [
 /// Initialize the UI locale.
 ///
 /// Precedence: `ZED_I18N_LANG` environment variable, then `ui_language` in
-/// Zed's `settings.json`. An unknown or missing value leaves the UI in English.
+/// Zed's `settings.json`, then the system locale. When no user choice exists,
+/// the detected locale (or English as a fallback) is saved for future launches.
 pub fn initialize(settings_path: Option<&Path>) {
+    let system_locale = sys_locale::get_locale();
+    initialize_with_system_locale(settings_path, system_locale.as_deref());
+}
+
+fn initialize_with_system_locale(settings_path: Option<&Path>, system_locale: Option<&str>) {
     if let Ok(value) = std::env::var("ZED_I18N_LANG") {
         if set_locale(&value) {
             return;
@@ -55,16 +61,90 @@ pub fn initialize(settings_path: Option<&Path>) {
     }
 
     let Some(path) = settings_path else {
+        set_locale(detect_system_locale(system_locale));
         return;
     };
-    let Ok(contents) = std::fs::read_to_string(path) else {
-        return;
+
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            eprintln!("zed_i18n: failed to read settings: {error}");
+            set_locale(detect_system_locale(system_locale));
+            return;
+        }
     };
-    let Ok(value) = serde_json_lenient::from_str::<serde_json::Value>(&contents) else {
-        return;
+
+    let mut settings = serde_json::Value::Object(serde_json::Map::new());
+    if !contents.trim().is_empty() {
+        match serde_json_lenient::from_str::<serde_json::Value>(&contents) {
+            Ok(value) => {
+                if let Some(language) = value.get("ui_language").and_then(|v| v.as_str()) {
+                    // Never replace an existing user choice, even if it is an
+                    // unsupported value from a newer version of Zed.
+                    if !set_locale(language) {
+                        set_locale("en");
+                    }
+                    return;
+                }
+                settings = value;
+            }
+            Err(error) => {
+                eprintln!("zed_i18n: settings could not be parsed; not modifying them: {error}");
+                set_locale(detect_system_locale(system_locale));
+                return;
+            }
+        }
+    }
+
+    set_locale(detect_system_locale(system_locale));
+    if settings.is_object() {
+        persist_initial_locale(path, &contents, current_locale());
+    }
+}
+
+fn detect_system_locale(system_locale: Option<&str>) -> &'static str {
+    system_locale
+        .and_then(|locale| {
+            let normalized = normalize(locale);
+            LOCALES
+                .iter()
+                .find(|supported| **supported == normalized)
+                .copied()
+        })
+        .unwrap_or("en")
+}
+
+fn persist_initial_locale(path: &Path, contents: &str, locale: &str) {
+    let setting = match locale {
+        "zh-CN" => "chinese_simplified",
+        "zh-TW" => "chinese_traditional",
+        "ja" => "japanese",
+        "fr" => "french",
+        "ru" => "russian",
+        "es" => "spanish",
+        "pt" => "portuguese",
+        "la" => "latin",
+        _ => "english",
     };
-    if let Some(language) = value.get("ui_language").and_then(|v| v.as_str()) {
-        set_locale(language);
+    let mut updated = if contents.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        contents.to_string()
+    };
+    let (range, replacement) = settings_json::replace_value_in_json_text(
+        &updated,
+        &["ui_language"],
+        2,
+        Some(&serde_json::Value::String(setting.to_string())),
+        None,
+    );
+    updated.replace_range(range, &replacement);
+
+    let result = std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))
+        .and_then(|_| std::fs::write(path, updated));
+    if let Err(error) = result {
+        eprintln!("zed_i18n: failed to save detected interface language: {error}");
     }
 }
 
@@ -138,7 +218,7 @@ fn normalize(locale: &str) -> String {
     });
 
     match (language.as_str(), region.as_deref()) {
-        ("zh", Some("CN") | None | Some("HANS")) => "zh-CN".to_string(),
+        ("zh", Some("CN") | Some("SG") | None | Some("HANS")) => "zh-CN".to_string(),
         ("zh", Some("TW") | Some("HK") | Some("MO") | Some("HANT")) => "zh-TW".to_string(),
         ("ja", _) => "ja".to_string(),
         ("en", _) => "en".to_string(),
@@ -159,6 +239,7 @@ mod tests {
     fn normalizes_locale_aliases() {
         assert_eq!(normalize("zh_CN.UTF-8"), "zh-CN");
         assert_eq!(normalize("zh-Hans"), "zh-CN");
+        assert_eq!(normalize("zh-SG"), "zh-CN");
         assert_eq!(normalize("zh_TW"), "zh-TW");
         assert_eq!(normalize("ja-JP"), "ja");
         assert_eq!(normalize("chinese_simplified"), "zh-CN");
@@ -195,6 +276,31 @@ mod tests {
     }
 
     #[test]
+    fn locale_tables_match_the_simplified_chinese_schema() {
+        let expected = serde_json::from_str::<Table>(include_str!("locales/zh-CN.json")).unwrap();
+        for (locale, json) in LOCALES.iter().skip(1).zip(LOCALE_JSON) {
+            let table = serde_json::from_str::<Table>(json).unwrap();
+            let missing = expected
+                .keys()
+                .filter(|key| !table.contains_key(*key))
+                .count();
+            let extra = table
+                .keys()
+                .filter(|key| !expected.contains_key(*key))
+                .count();
+            let empty = table
+                .values()
+                .filter(|value| value.trim().is_empty())
+                .count();
+            assert_eq!(
+                (missing, extra, empty),
+                (0, 0, 0),
+                "invalid locale table: {locale}"
+            );
+        }
+    }
+
+    #[test]
     fn settings_file_switches_locale_and_translates() {
         use std::fs;
 
@@ -219,6 +325,82 @@ mod tests {
 
         LOCALE_INDEX.store(0, Ordering::Relaxed);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn system_locale_is_detected_and_saved_without_losing_comments() {
+        use std::fs;
+
+        unsafe { std::env::remove_var("ZED_I18N_LANG") };
+        let dir = std::env::temp_dir().join("zed_i18n_test_system_locale");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            "{\n  // Keep this comment and the existing setting.\n  \"theme\": \"One Dark\",\n}\n",
+        )
+        .unwrap();
+
+        initialize_with_system_locale(Some(&path), Some("fr-FR"));
+
+        assert_eq!(current_locale(), "fr");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("// Keep this comment and the existing setting."));
+        assert!(saved.contains("\"theme\": \"One Dark\""));
+        assert!(saved.contains("\"ui_language\": \"french\""));
+
+        LOCALE_INDEX.store(0, Ordering::Relaxed);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn system_locale_creates_a_missing_settings_file() {
+        use std::fs;
+
+        unsafe { std::env::remove_var("ZED_I18N_LANG") };
+        let dir = std::env::temp_dir().join("zed_i18n_test_new_settings");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::remove_file(&path).ok();
+
+        initialize_with_system_locale(Some(&path), Some("ja-JP"));
+
+        assert_eq!(current_locale(), "ja");
+        let saved = fs::read_to_string(&path).unwrap();
+        let value = serde_json::from_str::<serde_json::Value>(&saved).unwrap();
+        assert_eq!(
+            value.get("ui_language").and_then(|v| v.as_str()),
+            Some("japanese")
+        );
+
+        LOCALE_INDEX.store(0, Ordering::Relaxed);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn existing_language_choice_is_not_overwritten_by_system_locale() {
+        use std::fs;
+
+        unsafe { std::env::remove_var("ZED_I18N_LANG") };
+        let dir = std::env::temp_dir().join("zed_i18n_test_existing_choice");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let original = r#"{"ui_language":"english","theme":"One Light"}"#;
+        fs::write(&path, original).unwrap();
+
+        initialize_with_system_locale(Some(&path), Some("ja-JP"));
+
+        assert_eq!(current_locale(), "en");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unsupported_system_locale_falls_back_to_english() {
+        assert_eq!(detect_system_locale(Some("de-DE")), "en");
+        assert_eq!(detect_system_locale(Some("zh-Hant-TW")), "zh-TW");
+        assert_eq!(detect_system_locale(Some("pt-BR")), "pt");
+        assert_eq!(detect_system_locale(None), "en");
     }
 
     #[test]
