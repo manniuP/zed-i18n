@@ -28,6 +28,16 @@ pub enum UiLanguage {
     ChineseTraditional,
     /// Japanese.
     Japanese,
+    /// French.
+    French,
+    /// Russian.
+    Russian,
+    /// Spanish.
+    Spanish,
+    /// Portuguese.
+    Portuguese,
+    /// Latin.
+    Latin,
 }
 
 impl UiLanguage {
@@ -38,6 +48,11 @@ impl UiLanguage {
             UiLanguage::ChineseSimplified => "zh-CN",
             UiLanguage::ChineseTraditional => "zh-TW",
             UiLanguage::Japanese => "ja",
+            UiLanguage::French => "fr",
+            UiLanguage::Russian => "ru",
+            UiLanguage::Spanish => "es",
+            UiLanguage::Portuguese => "pt",
+            UiLanguage::Latin => "la",
         }
     }
 }

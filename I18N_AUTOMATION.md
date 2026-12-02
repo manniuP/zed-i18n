@@ -79,10 +79,10 @@ python3 i18n_sync.py --ref main --report /tmp/i18n-report.md
 
 编译产物默认英文。切换语言有三种方式：
 
-1. **图形界面**：Settings → General → General Settings → **Interface Language**，下拉选择 English / Chinese Simplified / Chinese Traditional / Japanese。**重启后生效**。
+1. **图形界面**：Settings → General → General Settings → **Interface Language**，下拉选择 English / 简体中文 / 繁體中文 / 日本語 / Français / Русский / Español / Português / Latina。**重启后生效**。日语及已有翻译全部保留；法语、俄语、西班牙语、葡萄牙语和拉丁语当前提供基础常用词条，未覆盖文本回退为英文。
 2. 环境变量：`ZED_I18N_LANG=zh-CN`（优先级高于设置文件）
 3. 设置文件：`~/.config/zed/settings.json` 中加入 `"ui_language": "chinese_simplified"`（值来自 `UiLanguage` enum 的 snake_case 序列化）
 
 UI 下拉选项由 `UiLanguage` enum（`crates/settings_content/src/ui_language.rs`）驱动，注册在 General 设置页。语言在启动时初始化一次，修改后需重启 Zed；已创建的 `SharedString` 不会自动重译。
 
-翻译表位于 `crates/zed_i18n/locales/`，新增语言需：添加 JSON 文件 → 在 `zed_i18n.rs` 的 `LOCALES` 与 `include_str!` 分支注册 → 在 `UiLanguage` enum 加变体及其 `locale()` 映射 → 在 `normalize()` 加对应的 snake_case 别名。
+翻译表位于 `crates/zed_i18n/locales/`，新增语言需：添加 JSON 文件 → 在 `zed_i18n.rs` 的 `LOCALES`、`LOCALE_JSON` 与 `TABLES` 注册 → 在 `UiLanguage` enum 加变体及其 `locale()` 映射 → 在 `normalize()` 加对应的 snake_case 别名，并在欢迎页语言选择中加入该语言。

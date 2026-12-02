@@ -246,17 +246,27 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
 }
 
 fn render_language_section(tab_index: &mut isize, cx: &App) -> impl IntoElement {
-    const LANGUAGES: [UiLanguage; 4] = [
+    const LANGUAGES: [UiLanguage; 9] = [
         UiLanguage::English,
         UiLanguage::ChineseSimplified,
         UiLanguage::ChineseTraditional,
         UiLanguage::Japanese,
+        UiLanguage::French,
+        UiLanguage::Russian,
+        UiLanguage::Spanish,
+        UiLanguage::Portuguese,
+        UiLanguage::Latin,
     ];
-    const LANGUAGE_LABELS: [SharedString; 4] = [
+    const LANGUAGE_LABELS: [SharedString; 9] = [
         SharedString::new_static("English"),
         SharedString::new_static("简体中文"),
         SharedString::new_static("繁體中文"),
         SharedString::new_static("日本語"),
+        SharedString::new_static("Français"),
+        SharedString::new_static("Русский"),
+        SharedString::new_static("Español"),
+        SharedString::new_static("Português"),
+        SharedString::new_static("Latina"),
     ];
 
     let store = SettingsStore::global(cx);
@@ -297,7 +307,7 @@ fn render_language_section(tab_index: &mut isize, cx: &App) -> impl IntoElement 
             .tab_index(tab_index)
             .selected_index(selected_index)
             .style(ui::ToggleButtonGroupStyle::Outlined)
-            .width(rems_from_px(4.0_f32 * 72.0_f32)),
+            .width(rems_from_px(9.0_f32 * 72.0_f32)),
         )
 }
 
