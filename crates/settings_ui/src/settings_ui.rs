@@ -5177,40 +5177,41 @@ where
                         (field.write)(settings, Some(value), app);
                     },
                 );
-                cx.spawn_in(window, async move |_, cx| {
-                    match completion.await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            log::error!("Failed to save interface language: {error:#}");
-                            return;
+                window
+                    .spawn(cx, async move |cx| {
+                        match completion.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                log::error!("Failed to save interface language: {error:#}");
+                                return;
+                            }
+                            Err(error) => {
+                                log::error!("Interface language update was cancelled: {error}");
+                                return;
+                            }
                         }
-                        Err(error) => {
-                            log::error!("Interface language update was cancelled: {error}");
-                            return;
-                        }
-                    }
-                    let answer = cx.update(|window, cx| {
-                        let message: SharedString =
+                        let answer = cx.update(|window, cx| {
+                            let message: SharedString =
                             "Language used for Zed's interface. Requires a restart to take effect."
                                 .into();
-                        let restart: SharedString = "Restart Now".into();
-                        let cancel: SharedString = "Cancel".into();
-                        window.prompt(
-                            gpui::PromptLevel::Info,
-                            message.as_str(),
-                            None,
-                            &[restart.as_str(), cancel.as_str()],
-                            cx,
-                        )
-                    });
-                    let Ok(answer) = answer else {
-                        return;
-                    };
-                    if answer.await == Ok(0) {
-                        cx.update(|_, cx| workspace::reload(cx)).ok();
-                    }
-                })
-                .detach();
+                            let restart: SharedString = "Restart Now".into();
+                            let cancel: SharedString = "Cancel".into();
+                            window.prompt(
+                                gpui::PromptLevel::Info,
+                                message.as_str(),
+                                None,
+                                &[restart.as_str(), cancel.as_str()],
+                                cx,
+                            )
+                        });
+                        let Ok(answer) = answer else {
+                            return;
+                        };
+                        if answer.await == Ok(0) {
+                            cx.update(|_, cx| workspace::reload(cx)).ok();
+                        }
+                    })
+                    .detach();
             } else {
                 update_settings_file(
                     file.clone(),
