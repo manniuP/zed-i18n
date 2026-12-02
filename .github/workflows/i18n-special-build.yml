@@ -188,7 +188,7 @@ jobs:
             exit 0
           fi
           TAG="special-$(date +%Y%m%d)-${{ needs.prepare.outputs.tag_head }}-${GITHUB_RUN_ID}"
-          NOTES="Experimental and unverified packages. LoongArch64 targets Debian-family glibc systems only; RISC-V uses Debian GNU/Linux. Android PAD, iPadOS and HarmonyOS packages are not generated because their application ports do not exist. These assets are separate from the validated official 14-asset i18n Releases."
+          NOTES="Experimental and unverified packages. LoongArch64 targets Debian-family glibc systems only; RISC-V uses Debian GNU/Linux. These Linux packages use the existing no-WebRTC stubs, so real-time calls and echo cancellation are unavailable. Android PAD, iPadOS and HarmonyOS packages are not generated because their application ports do not exist. These assets are separate from the validated official 14-asset i18n Releases."
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --target "${{ needs.prepare.outputs.head }}" \

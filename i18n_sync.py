@@ -34,10 +34,15 @@ TEMPLATE_PATHS = [
     "Cargo.toml",
     "I18N_AUTOMATION.md",
     "assets/settings/default.json",
+    "crates/audio/Cargo.toml",
+    "crates/audio/src/audio_pipeline/echo_canceller.rs",
     "crates/gpui_shared_string/Cargo.toml",
     "crates/gpui_shared_string/gpui_shared_string.rs",
+    "crates/livekit_client/Cargo.toml",
+    "crates/livekit_client/src/lib.rs",
     "crates/onboarding/src/basics_page.rs",
     "crates/settings/src/vscode_import.rs",
+    "crates/sandbox_linux/src/seccomp.rs",
     "crates/settings_content/src/settings_content.rs",
     "crates/settings_content/src/ui_language.rs",
     "crates/settings_ui/src/page_data.rs",
@@ -171,6 +176,19 @@ def reapply(report: Report) -> None:
     ensure_contains("crates/zed/Cargo.toml", "zed_i18n.workspace = true", report)
     ensure_contains("crates/ui/Cargo.toml", "zed_i18n.workspace = true", report)
     ensure_contains("crates/ui/src/components/label/label.rs", "zed_i18n::translate(label.as_str())", report, "label:translate")
+
+    # Special Debian architecture builds use the existing no-WebRTC stubs.
+    # If upstream replaces these cfg expressions, fail the sync rather than
+    # silently returning to unsupported prebuilt WebRTC downloads.
+    for rel in [
+        "crates/audio/Cargo.toml",
+        "crates/audio/src/audio_pipeline/echo_canceller.rs",
+        "crates/livekit_client/Cargo.toml",
+        "crates/livekit_client/src/lib.rs",
+        "crates/sandbox_linux/src/seccomp.rs",
+    ]:
+        ensure_contains(rel, 'target_arch = "loongarch64"', report, f"special-arch:{rel}:loongarch64")
+        ensure_contains(rel, 'target_arch = "riscv64"', report, f"special-arch:{rel}:riscv64")
 
     # 3. gpui_shared_string: import + translate calls are inside the preserved
     #    source file; if upstream rewrote it, we restore from the vendored copy.

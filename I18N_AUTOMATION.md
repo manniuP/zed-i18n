@@ -44,7 +44,7 @@
 - `riscv64-linux.tar.gz`：在 `debian:trixie-slim` 的 `linux/riscv64` 用户态中调用同一套官方脚本。
 - 两种构建均使用 QEMU，单个任务最长 360 分钟，失败互不影响；成功的 tar 包独立上传 artifact，并汇总到 `special-*` 预发布 Release。按需求不执行安装、启动或真机验证。
 - 特殊包不改变正式 Release 的精确 14 项资产规则。官方包与特殊包使用不同标签，避免不可变 Release 和资产集合校验互相冲突。
-- WebRTC、GUI 原生库等依赖若尚未支持目标架构，任务会保留真实编译错误；不会上传空文件或把其他架构二进制改名冒充目标包。
+- WebRTC 在 LoongArch64/RISC-V 上复用仓库已有的无 WebRTC stub，不下载不适用的预编译库；特殊 Linux 包的实时协作通话和回声消除不可用。其余 GUI 原生库若尚未支持目标架构，任务会保留真实编译错误；不会上传空文件或把其他架构二进制改名冒充目标包。
 
 Android PAD（`androidPAD.apk`）、iPadOS（`IPAD.ipa`）、鸿蒙 PAD/桌面（`harmonyOS-PAD.hap`、`harmonyOS-Desktop.hap`）目前只有预检报告，不生成安装包。仓库缺少完整 Android/鸿蒙应用工程；iOS 仅有 GPUI 示例后端，不是 Zed 编辑器。后续必须先完成相应平台移植，再接入 Gradle、Xcode 或 DevEco 的真实打包链路。
 
