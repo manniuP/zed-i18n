@@ -11,6 +11,8 @@
 
 相对上游，`i18n` 分支仅保留 i18n crate、翻译表、少量接入点与自动化文件的差异。
 
+仓库只保留 `i18n-auto-build.yml` 和 `i18n-release-watch.yml` 两个工作流。上游的测试、部署、社区机器人及官方发布工作流全部移除；同步脚本会在每次合并或模板重放时再次清理，避免上游更新将其恢复。官方 `script/bundle-*` 打包脚本仍保留并用于构建。
+
 ## 自动化流程
 
 `.github/workflows/i18n-auto-build.yml` 定义流程：
@@ -18,7 +20,7 @@
 1. 每周任务检出 `i18n`，用 `i18n_sync.py` 以 `git merge -X theirs` 合并上游 main，再**幂等重放**所有 i18n 注入点并生成检查报告
 2. Release 监听任务发现官方 `vX.Y.Z` 后，主流程从该标签建立 `i18n-release-vX.Y.Z`，通过三方补丁应用当前 `i18n` 模板相对其上游基线的差异，再以 `--reapply-only` 检查并提交；不会把较新的 main 混入旧 Release
 3. 推送本次源分支后，各平台固定检出其完整 SHA；周任务发布 `i18n-日期-提交号`，Release 任务发布与官方对应的 `vX.Y.Z-i18n`
-4. 按官方 `release.yml` 的矩阵并行构建 Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x86_64/aarch64
+4. 按官方发布矩阵并行构建 Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x86_64/aarch64
 5. 直接调用官方 `script/bundle-linux`、`script/bundle-mac`、`script/bundle-windows.ps1`；WebRTC 等依赖由官方构建链处理
 6. 按官方 Nix 目标 `nixpkgs#pkgsStatic.bubblewrap` 构建两种 Linux 架构的静态 bwrap
 7. 汇总并精确核验全部 14 个产物，以官方文件名上传到草稿 Release，再正式发布；单个平台失败不阻断其他平台的 artifact，但缺件或出现额外资产时不发布残缺 Release

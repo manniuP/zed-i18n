@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+FORK_WORKFLOWS = {"i18n-auto-build.yml", "i18n-release-watch.yml"}
 
 # Files intentionally maintained by the fork. When following an official tag,
 # only these paths are taken from the i18n template; unrelated upstream commits
@@ -126,7 +127,24 @@ def sync_upstream(report: Report, remote: str, ref: str) -> bool:
     return True
 
 
+def remove_upstream_workflows(report: Report) -> None:
+    """Keep fork automation only, including after future upstream merges."""
+    workflow_dir = ROOT / ".github/workflows"
+    removed: list[str] = []
+    if workflow_dir.is_dir():
+        for path in sorted(workflow_dir.iterdir()):
+            if path.is_file() and path.suffix in {".yml", ".yaml"} and path.name not in FORK_WORKFLOWS:
+                path.unlink()
+                removed.append(path.name)
+    if removed:
+        report.injected("workflows", f"removed {len(removed)} upstream workflows")
+    else:
+        report.ok("workflows", "only fork automation remains")
+
+
 def reapply(report: Report) -> None:
+    remove_upstream_workflows(report)
+
     # 1. Workspace membership and dependency in root Cargo.toml
     insert_after(
         "Cargo.toml",
@@ -302,7 +320,8 @@ def main() -> int:
 
     if args.check:
         for path, content in snapshot.items():
-            current = (ROOT / path).read_text(encoding="utf-8")
+            file = ROOT / path
+            current = file.read_text(encoding="utf-8") if file.exists() else None
             if current != content:
                 write(path, content)
     elif not report.has_errors():
