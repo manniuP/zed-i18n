@@ -1,0 +1,161 @@
+name: i18n recover existing release
+
+# Publish an existing artifact set without repeating the expensive build matrix.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Existing workflow run containing the release-* artifacts"
+        required: true
+        default: "46811000208"
+        type: string
+      tag:
+        description: "Release tag to create or resume"
+        required: true
+        default: "v1.30.2-i18n"
+        type: string
+      target:
+        description: "Full source commit SHA built by that run"
+        required: true
+        default: "e1382ace158506238317f0dfed4bdeac73224765"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: i18n-release-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.target }}
+      RUN_ID: ${{ inputs.run_id }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Validate recovery inputs and release token
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -e
+          grep -Eq '^[0-9]+$' <<<"$RUN_ID"
+          grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-i18n$' <<<"$TAG"
+          grep -Eq '^[0-9a-f]{40}$' <<<"$TARGET"
+          gh api "repos/${{ github.repository }}" >/dev/null
+
+      - name: Download existing platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Flatten and validate official asset paths
+        run: |
+          set -e
+          expected=(
+            Zed-aarch64.dmg Zed-x86_64.dmg
+            zed-linux-aarch64.tar.gz zed-linux-x86_64.tar.gz
+            bwrap-linux-aarch64.gz bwrap-linux-x86_64.gz
+            Zed-aarch64.exe Zed-x86_64.exe
+            zed-remote-server-macos-aarch64.gz zed-remote-server-macos-x86_64.gz
+            zed-remote-server-linux-aarch64.gz zed-remote-server-linux-x86_64.gz
+            zed-remote-server-windows-aarch64.zip zed-remote-server-windows-x86_64.zip
+          )
+          is_expected() {
+            local candidate
+            for candidate in "${expected[@]}"; do
+              [ "$1" = "$candidate" ] && return 0
+            done
+            return 1
+          }
+          for name in "${expected[@]}"; do
+            find release-artifacts -type f -name "$name" -print > "$RUNNER_TEMP/asset-matches"
+            mapfile -t matches < "$RUNNER_TEMP/asset-matches"
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one $name, found ${#matches[@]}"
+              exit 1
+            fi
+            if [ "${matches[0]}" != "release-artifacts/$name" ]; then
+              mv "${matches[0]}" "release-artifacts/$name"
+            fi
+          done
+          find release-artifacts -mindepth 1 -depth -type d -empty -delete
+          shopt -s nullglob
+          unexpected=()
+          for path in release-artifacts/*; do
+            if [ ! -f "$path" ] || ! is_expected "${path##*/}"; then
+              unexpected+=("${path##*/}")
+            fi
+          done
+          if [ "${#unexpected[@]}" -ne 0 ]; then
+            printf '::error::Unexpected recovered assets: %s\n' "${unexpected[*]}"
+            exit 1
+          fi
+          printf 'Recovered all %d official assets from run %s\n' "${#expected[@]}" "$RUN_ID"
+
+      - name: Publish recovered release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -e
+          expected=(
+            Zed-aarch64.dmg Zed-x86_64.dmg
+            zed-linux-aarch64.tar.gz zed-linux-x86_64.tar.gz
+            bwrap-linux-aarch64.gz bwrap-linux-x86_64.gz
+            Zed-aarch64.exe Zed-x86_64.exe
+            zed-remote-server-macos-aarch64.gz zed-remote-server-macos-x86_64.gz
+            zed-remote-server-linux-aarch64.gz zed-remote-server-linux-x86_64.gz
+            zed-remote-server-windows-aarch64.zip zed-remote-server-windows-x86_64.zip
+          )
+          is_expected() {
+            local candidate
+            for candidate in "${expected[@]}"; do
+              [ "$1" = "$candidate" ] && return 0
+            done
+            return 1
+          }
+          validate_remote_assets() {
+            local actual name
+            actual=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
+            for name in "${expected[@]}"; do
+              if ! grep -Fxq "$name" <<<"$actual"; then
+                echo "::error::Remote Release asset missing: $name"
+                return 1
+              fi
+            done
+            while IFS= read -r name; do
+              [ -z "$name" ] && continue
+              if ! is_expected "$name"; then
+                echo "::error::Unexpected Release asset: $name"
+                return 1
+              fi
+            done <<<"$actual"
+          }
+          if release_json=$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft 2>/dev/null); then
+            if jq -e '.isDraft | not' <<<"$release_json" >/dev/null; then
+              validate_remote_assets
+              echo "Release $TAG is already published with the exact asset set"
+              exit 0
+            fi
+          else
+            NOTES="Recovered from the successful build artifacts of run $RUN_ID without rebuilding. Packaged with Zed's official bundling scripts. Interface Language: Settings > General > Interface Language (restart required). Unsigned or ad-hoc-signed packages are used unless signing credentials and identities are configured."
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --target "$TARGET" \
+              --title "Zed i18n $TAG" \
+              --notes "$NOTES" \
+              --draft
+          fi
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/*
+          validate_remote_assets
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+          echo "Published $TAG with all ${#expected[@]} recovered assets"

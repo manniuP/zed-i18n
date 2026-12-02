@@ -100,6 +100,7 @@ ZED_I18N_LANG=zh-CN zed
 | 每周一 11:00（北京时间） | 合并上游 `main`，重放本地化改动并构建 | `i18n-日期-提交号` |
 | 每小时检查官方正式 Release | 发现新版本后，从对应官方标签构建 | `vX.Y.Z-i18n` |
 | 手动运行主工作流 | 同步 `main` 或构建指定官方版本 | 由运行模式决定 |
+| 手动运行 Release 恢复工作流 | 复用已有运行的 14 项 artifact，只重新发布，不编译 | 由输入决定 |
 | 手动运行特殊构建工作流 | 尝试 LoongArch64、RISC-V Debian 包并报告移动端缺口 | `special-*` 预发布 |
 
 官方版本构建使用独立分支和白名单模板补丁，不会把较新的上游 `main` 混入旧版本。14 个发布资产全部生成并通过精确校验后，工作流才会正式发布；缺件时会明确失败并保留可用于排查的 artifact。
@@ -107,6 +108,7 @@ ZED_I18N_LANG=zh-CN zed
 手动运行时：
 
 - `i18n auto sync and build`：`upstream_tag` 留空表示同步上游 `main`；填写 `v1.30.2` 这类版本号表示构建指定正式版。
+- `i18n recover existing release`：输入已有运行的 ID、Release 标签和该运行实际构建的完整源码 SHA，仅下载并校验已有 artifact 后恢复发布，不执行编译。
 - `i18n upstream release watch`：查询官方最新正式版，并按需派发完整构建。
 
 完整调度、SMTP 邮件配置、分支结构和故障处理见 [I18N_AUTOMATION.md](./I18N_AUTOMATION.md)。
@@ -131,6 +133,7 @@ cargo test -p zed_i18n -- --test-threads=1
 | `i18n-patches/` | 易受上游覆盖影响的接入点备份 |
 | `i18n_sync.py` | 上游同步、模板应用、幂等重放和检查 |
 | `.github/workflows/i18n-auto-build.yml` | 多平台构建与 Release 发布 |
+| `.github/workflows/i18n-release-recover.yml` | 复用已有 artifact 恢复 Release，不重新编译 |
 | `.github/workflows/i18n-release-watch.yml` | 官方正式 Release 监听 |
 | `.github/workflows/i18n-special-build.yml` | 手动实验性特殊架构构建与独立预发布 |
 
