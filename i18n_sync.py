@@ -191,6 +191,11 @@ def reapply(report: Report) -> None:
         "crates/zed_i18n/locales/zh-CN.json",
         "crates/zed_i18n/locales/zh-TW.json",
         "crates/zed_i18n/locales/ja.json",
+        "crates/zed_i18n/locales/fr.json",
+        "crates/zed_i18n/locales/ru.json",
+        "crates/zed_i18n/locales/es.json",
+        "crates/zed_i18n/locales/pt.json",
+        "crates/zed_i18n/locales/la.json",
         "crates/settings_content/src/ui_language.rs",
     ]:
         ensure_contains(rel, "", report, label=f"file:{rel}")
