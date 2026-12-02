@@ -89,9 +89,9 @@ python3 i18n_sync.py --ref main --report /tmp/i18n-report.md
 
 ## 语言设置
 
-编译产物默认英文。切换语言有三种方式：
+编译产物会按以下优先级选择界面语言：`ZED_I18N_LANG` 环境变量、用户已有 `ui_language` 设置、系统语言、英语。首次启动没有用户选择时，会把系统检测结果写入 `settings.json`；使用 JSONC 局部编辑保留其他设置、注释和格式，已有选择不会被系统检测覆盖。切换语言有三种方式：
 
-1. **图形界面**：Settings → General → General Settings → **Interface Language**，下拉选择 English / 简体中文 / 繁體中文 / 日本語 / Français / Русский / Español / Português / Latina。**重启后生效**。日语及已有翻译全部保留；法语、俄语、西班牙语、葡萄牙语和拉丁语当前提供基础常用词条，未覆盖文本回退为英文。
+1. **图形界面**：Settings → General → General Settings → **Interface Language**，下拉选择 English / 简体中文 / 繁體中文 / 日本語 / Français / Русский / Español / Português / Latina。设置页在保存成功后提示立即重启或稍后重启；欢迎页在保存成功后自动重启。
 2. 环境变量：`ZED_I18N_LANG=zh-CN`（优先级高于设置文件）
 3. 设置文件：`~/.config/zed/settings.json` 中加入 `"ui_language": "chinese_simplified"`（值来自 `UiLanguage` enum 的 snake_case 序列化）
 

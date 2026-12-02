@@ -13,8 +13,8 @@ use project::agent_server_store::AllAgentServersSettings;
 use project::project_settings::ProjectSettings;
 use project::{AgentRegistryStore, RegistryAgent};
 use settings::{
-    BaseKeymap, CustomAgentServerSettings, Settings, SettingsContent, SettingsStore, UiLanguage,
-    update_settings_file,
+    BaseKeymap, CustomAgentServerSettings, Settings, SettingsStore, UiLanguage,
+    update_settings_file, update_settings_file_with_completion,
 };
 use theme::{Appearance, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings};
@@ -297,9 +297,16 @@ fn render_language_section(tab_index: &mut isize, cx: &App) -> impl IntoElement 
                         .unwrap_or(0);
                     ToggleButtonSimple::new(LANGUAGE_LABELS[index].clone(), move |_, _, cx| {
                         let fs = <dyn Fs>::global(cx);
-                        update_settings_file(fs, cx, move |settings: &mut SettingsContent, _| {
-                            settings.ui_language = Some(language);
-                        });
+                        let completion =
+                            update_settings_file_with_completion(fs, cx, move |settings, _| {
+                                settings.ui_language = Some(language);
+                            });
+                        cx.spawn(async move |cx| {
+                            completion.await??;
+                            cx.update(|cx| workspace::reload(cx));
+                            anyhow::Ok(())
+                        })
+                        .detach_and_log_err(cx);
                     })
                 }),
             )
