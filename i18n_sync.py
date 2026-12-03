@@ -55,6 +55,7 @@ TEMPLATE_PATHS = [
     "crates/ui/src/components/label/label.rs",
     "crates/zed/Cargo.toml",
     "crates/zed/src/main.rs",
+    "crates/theme/src/theme.rs",
     "crates/zed_i18n",
     "crates/zed/resources/windows/zed.iss",
     "i18n-patches",
