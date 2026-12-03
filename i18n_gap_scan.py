@@ -74,6 +74,13 @@ def call_arguments(text: str, open_paren: int) -> str:
 
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.){2,200})"')
 
+# Copy is often hoisted into a const so several fields can share it. Such
+# strings still reach the translation hook through From<&str> at render time,
+# but they never appear in argument position.
+CONST_DEF = re.compile(
+    r"^\s*(?:pub(?:\(crate\))?\s+)?(?:const|static)\s+[A-Z][A-Z0-9_]*\s*:\s*&(?:'static\s+)?str\s*=\s*",
+)
+
 # Text that never reaches the UI layer: logging, assertions, serde plumbing,
 # SQL, URLs, env lookups. Interpolated strings cannot be keyed either.
 NOISE_LINE = re.compile(
@@ -136,6 +143,15 @@ def candidate_strings(path: pathlib.Path, mode: str):
         # through helpers whose names vary, so argument position is the reliable
         # signal here.
         mode = "args"
+
+    if mode in ("hybrid", "args", "callsite"):
+        for line in text.splitlines():
+            if not CONST_DEF.match(line):
+                continue
+            for literal in STRING_LITERAL.findall(line):
+                value = literal.replace('\\"', '"').replace("\\\\", "\\")
+                if looks_like_ui_text(value):
+                    yield value
 
     if mode == "broad":
         for value in iter_literals(text):
