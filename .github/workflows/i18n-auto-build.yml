@@ -140,21 +140,6 @@ jobs:
             git diff --binary "$base" origin/i18n -- "${template_paths[@]}" | git apply --3way
           fi
 
-      - name: Verify token can push
-        if: steps.prepare.outputs.needs_build == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          # Fail in seconds with an actionable message instead of surfacing a
-          # bare 403 during tag creation or asset upload two hours later.
-          can_push=$(gh api "repos/${{ github.repository }}" --jq '.permissions.push' 2>/dev/null || echo false)
-          if [ "${can_push:-false}" != "true" ]; then
-            echo "::error::GITHUB_TOKEN cannot write to this repository, so release tags and assets will be rejected with 403. Set Settings > Actions > General > Workflow permissions to 'Read and write permissions'."
-            exit 1
-          fi
-          echo "token write access confirmed"
-
       - name: Sync main or re-apply the i18n template
         id: sync
         if: steps.prepare.outputs.needs_build == 'true'
@@ -202,7 +187,11 @@ jobs:
           # `gh release create` do it: the API path needs an extra permission
           # grant that has rejected this workflow before.
           git tag -f "$TAG" "$HEAD_SHA"
-          git push origin "refs/tags/$TAG" --force
+          if ! out=$(git push origin "refs/tags/$TAG" --force 2>&1); then
+            echo "::error::Pushing tag $TAG failed. A 403 here means the workflow token lacks write access: Settings > Actions > General > Workflow permissions > Read and write permissions."
+            printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+            exit 1
+          fi
           echo "tagged $HEAD_SHA as $TAG"
 
       - name: Upload sync report
