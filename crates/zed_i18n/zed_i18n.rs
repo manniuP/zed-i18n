@@ -66,6 +66,13 @@ fn locale_dirs() -> &'static [PathBuf] {
                 dirs.push(dir.join("..").join("Resources").join("locales"));
             }
         }
+        // Development builds run straight out of target/, where no packaged
+        // locales directory exists. Fall back to the crate source tree so
+        // `cargo run` and local binaries translate without extra setup.
+        let source_locales = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+        if source_locales.is_dir() {
+            dirs.push(source_locales);
+        }
         dirs
     })
 }
@@ -113,6 +120,36 @@ fn initialize_with_system_locale(settings_path: Option<&Path>, system_locale: Op
             .map(|dir| dir.to_path_buf()),
     );
 
+    apply_initial_locale(settings_path, system_locale);
+    preload_active_table();
+}
+
+/// Parse the active locale up front so the UI thread only ever reads an
+/// already-built, immutable table instead of touching the filesystem.
+fn preload_active_table() {
+    let index = LOCALE_INDEX.load(Ordering::Relaxed) as usize;
+    let Some(table_index) = index.checked_sub(1) else {
+        return;
+    };
+    let Some(slot) = TABLES.get(table_index) else {
+        return;
+    };
+    let table = slot.get_or_init(|| load_table(table_index));
+    if table.is_empty() {
+        eprintln!(
+            "zed_i18n: locale {} has no entries; the interface stays in English",
+            TABLE_CODES[table_index]
+        );
+    } else {
+        eprintln!(
+            "zed_i18n: locale {} loaded ({} entries)",
+            TABLE_CODES[table_index],
+            table.len()
+        );
+    }
+}
+
+fn apply_initial_locale(settings_path: Option<&Path>, system_locale: Option<&str>) {
     if let Ok(value) = std::env::var("ZED_I18N_LANG") {
         if set_locale(&value) {
             return;
