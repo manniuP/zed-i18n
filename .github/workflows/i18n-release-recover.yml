@@ -19,6 +19,14 @@ on:
         required: true
         default: "086a25db185e35c98cd8422fee7f4d501d6f10e1"
         type: string
+      token_source:
+        description: "workflow uses the built-in GITHUB_TOKEN (contents: write); pat uses RELEASE_TOKEN"
+        required: true
+        default: workflow
+        type: choice
+        options:
+          - workflow
+          - pat
 
 permissions:
   contents: write
@@ -40,19 +48,29 @@ jobs:
     steps:
       - name: Validate recovery inputs and release token
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          PAT_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WORKFLOW_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOKEN_SOURCE: ${{ inputs.token_source }}
         run: |
           set -e
           grep -Eq '^[0-9]+$' <<<"$RUN_ID"
           grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-i18n$' <<<"$TAG"
           grep -Eq '^[0-9a-f]{40}$' <<<"$TARGET"
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::No token available. Set RELEASE_TOKEN or rely on the workflow GITHUB_TOKEN with contents: write."
-            exit 2
+          if [ "$TOKEN_SOURCE" = "pat" ]; then
+            if [ -z "${PAT_TOKEN:-}" ]; then
+              echo "::error::token_source=pat requires the RELEASE_TOKEN secret to be set."
+              exit 2
+            fi
+            echo "Selected token source: RELEASE_TOKEN"
+          else
+            if [ -z "${WORKFLOW_TOKEN:-}" ]; then
+              echo "::error::The workflow token is unavailable; enable workflow permissions for this repository."
+              exit 2
+            fi
+            echo "Selected token source: workflow GITHUB_TOKEN"
           fi
-          echo "Using RELEASE_TOKEN when configured, otherwise the workflow GITHUB_TOKEN."
           if ! gh api "repos/${{ github.repository }}" --jq '.full_name + " access confirmed"'; then
-            echo "::error::The token cannot access ${{ github.repository }}. Grant Contents: Read and write or check the workflow permissions block."
+            echo "::error::The selected token cannot read ${{ github.repository }}."
             exit 4
           fi
 
@@ -112,9 +130,18 @@ jobs:
 
       - name: Publish recovered release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          PAT_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WORKFLOW_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOKEN_SOURCE: ${{ inputs.token_source }}
         run: |
           set -e
+          if [ "$TOKEN_SOURCE" = "pat" ]; then
+            export GH_TOKEN="$PAT_TOKEN"
+            echo "Publishing with RELEASE_TOKEN"
+          else
+            export GH_TOKEN="$WORKFLOW_TOKEN"
+            echo "Publishing with the workflow GITHUB_TOKEN"
+          fi
           expected=(
             Zed-aarch64.dmg Zed-x86_64.dmg
             zed-linux-aarch64.tar.gz zed-linux-x86_64.tar.gz
