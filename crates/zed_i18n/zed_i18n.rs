@@ -8,10 +8,10 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU8, Ordering},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 /// Ordered list of locales understood by the runtime. English is index 0 so
@@ -281,10 +281,40 @@ pub fn translate(source: &str) -> Cow<'_, str> {
             // into an otherwise translated panel.
             Some(alternate) => match table.get(alternate.as_ref()) {
                 Some(translated) => Cow::Borrowed(translated.as_str()),
-                None => Cow::Borrowed(source),
+                None => {
+                    record_missing(source);
+                    Cow::Borrowed(source)
+                }
             },
-            None => Cow::Borrowed(source),
+            None => {
+                record_missing(source);
+                Cow::Borrowed(source)
+            }
         },
+    }
+}
+
+/// Report untranslated strings once each when `ZED_I18N_DEBUG=1`.
+///
+/// Screenshot-by-screenshot triage is slow; this yields the exact list of
+/// strings the running interface asked for but could not translate.
+fn record_missing(source: &str) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let enabled = *ENABLED.get_or_init(|| {
+        std::env::var("ZED_I18N_DEBUG").is_ok_and(|value| value != "0" && !value.is_empty())
+    });
+    if !enabled {
+        return;
+    }
+
+    static MISSING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let seen = MISSING.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut seen = match seen.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if seen.insert(source.to_string()) {
+        eprintln!("zed_i18n: missing translation: {source}");
     }
 }
 
