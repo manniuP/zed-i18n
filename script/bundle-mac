@@ -141,6 +141,12 @@ else
     echo "cargo::warning=Missing ${document_icon_source}; macOS document icons may not appear in Finder."
 fi
 
+# UI translations ship as editable JSON in Contents/Resources/locales instead of
+# being compiled in. Copied before signing so the signature covers them.
+locales_target="${app_path}/Contents/Resources/locales"
+mkdir -p "${locales_target}"
+cp crates/zed_i18n/locales/*.json "${locales_target}/"
+
 if [[ -n "${MACOS_CERTIFICATE:-}" && -n "${MACOS_CERTIFICATE_PASSWORD:-}" && -n "${APPLE_NOTARIZATION_KEY:-}" && -n "${APPLE_NOTARIZATION_KEY_ID:-}" && -n "${APPLE_NOTARIZATION_ISSUER_ID:-}" ]]; then
     can_code_sign=true
 
