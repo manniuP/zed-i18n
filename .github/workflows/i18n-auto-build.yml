@@ -176,7 +176,12 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: i18n-linux-${{ matrix.arch }}
+          # Locale JSON is embedded with include_str!, but Cargo fingerprints it
+          # only by mtime. A restored cache can therefore look fresh while the
+          # translations inside are stale, which silently ships placeholder
+          # tables. Fold the locale sources into the cache key so any change
+          # forces a rebuild of zed_i18n.
+          key: i18n-linux-${{ matrix.arch }}-${{ hashFiles('crates/zed_i18n/**') }}
 
       - name: Bundle with official Linux script
         run: ./script/bundle-linux --skip-sentry
@@ -231,7 +236,9 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: i18n-macos-intel-both
+          # See the Linux job: the locale sources are part of the cache key so a
+          # restored cache can never mask updated translations.
+          key: i18n-macos-intel-both-${{ hashFiles('crates/zed_i18n/**') }}
 
       - name: Bundle aarch64
         run: ./script/bundle-mac aarch64-apple-darwin
@@ -341,7 +348,8 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: i18n-windows-${{ matrix.arch }}
+          # See the Linux job: the locale sources are part of the cache key.
+          key: i18n-windows-${{ matrix.arch }}-${{ hashFiles('crates/zed_i18n/**') }}
 
       - name: Bundle with official Windows script
         shell: pwsh
