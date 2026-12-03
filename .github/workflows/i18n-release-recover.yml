@@ -7,7 +7,7 @@ on:
       run_id:
         description: "Existing workflow run containing the release-* artifacts"
         required: true
-        default: "46811000208"
+        default: "46910753507"
         type: string
       tag:
         description: "Release tag to create or resume"
@@ -17,7 +17,7 @@ on:
       target:
         description: "Full source commit SHA built by that run"
         required: true
-        default: "e1382ace158506238317f0dfed4bdeac73224765"
+        default: "086a25db185e35c98cd8422fee7f4d501d6f10e1"
         type: string
 
 permissions:
@@ -40,23 +40,19 @@ jobs:
     steps:
       - name: Validate recovery inputs and release token
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -e
           grep -Eq '^[0-9]+$' <<<"$RUN_ID"
           grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-i18n$' <<<"$TAG"
           grep -Eq '^[0-9a-f]{40}$' <<<"$TARGET"
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::RELEASE_TOKEN is empty. Add it under repository Settings > Secrets and variables > Actions > Secrets."
+            echo "::error::No token available. Set RELEASE_TOKEN or rely on the workflow GITHUB_TOKEN with contents: write."
             exit 2
           fi
-          echo "RELEASE_TOKEN is present; checking repository access"
-          if ! gh auth status; then
-            echo "::error::RELEASE_TOKEN authentication failed. Use a valid classic PAT with repo scope or a fine-grained PAT for this repository with Contents: Read and write."
-            exit 3
-          fi
+          echo "Using RELEASE_TOKEN when configured, otherwise the workflow GITHUB_TOKEN."
           if ! gh api "repos/${{ github.repository }}" --jq '.full_name + " access confirmed"'; then
-            echo "::error::RELEASE_TOKEN cannot access ${{ github.repository }}. Select this repository in the PAT and grant Contents: Read and write."
+            echo "::error::The token cannot access ${{ github.repository }}. Grant Contents: Read and write or check the workflow permissions block."
             exit 4
           fi
 
@@ -116,7 +112,7 @@ jobs:
 
       - name: Publish recovered release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -e
           expected=(
