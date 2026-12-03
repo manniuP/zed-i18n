@@ -11,6 +11,14 @@ on:
         description: "Official stable tag to follow (for example v0.216.0); empty means sync main"
         required: false
         type: string
+      token_source:
+        description: "workflow uses the built-in GITHUB_TOKEN (contents: write); pat uses RELEASE_TOKEN"
+        required: true
+        default: workflow
+        type: choice
+        options:
+          - workflow
+          - pat
 
 permissions:
   contents: write
@@ -434,10 +442,23 @@ jobs:
       - name: Validate and publish official asset set
         id: release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          PAT_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WORKFLOW_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOKEN_SOURCE: ${{ inputs.token_source }}
           FOLLOW_TAG: ${{ needs.sync.outputs.release_tag }}
         run: |
           set -e
+          if [ "${TOKEN_SOURCE:-workflow}" = "pat" ]; then
+            if [ -z "${PAT_TOKEN:-}" ]; then
+              echo "::error::token_source=pat requires the RELEASE_TOKEN secret to be set."
+              exit 2
+            fi
+            export GH_TOKEN="$PAT_TOKEN"
+            echo "Publishing with RELEASE_TOKEN"
+          else
+            export GH_TOKEN="$WORKFLOW_TOKEN"
+            echo "Publishing with the workflow GITHUB_TOKEN"
+          fi
           if [ -n "$FOLLOW_TAG" ]; then
             TAG="$FOLLOW_TAG"
           else
