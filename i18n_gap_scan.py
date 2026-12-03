@@ -95,6 +95,30 @@ FILE_NAME = re.compile(r"\.(?:rs|json|jsonc|toml|md|yml|yaml|txt|dmg|exe|gz|zip|
 
 SKIP_DIRS = {"/tests/", "/examples/", "/benches/"}
 
+_PROTECTED: set[str] | None = None
+
+
+def protected_names() -> set[str]:
+    """Strings that name a resource rather than describe it.
+
+    Theme, icon-theme and font names are looked up in registries by their exact
+    string, so translating one turns it into a missing-resource error. Collect
+    them from the shipped settings defaults so new defaults are covered
+    automatically.
+    """
+    global _PROTECTED
+    if _PROTECTED is not None:
+        return _PROTECTED
+    names: set[str] = set()
+    defaults = ROOT / "assets/settings/default.json"
+    if defaults.is_file():
+        text = defaults.read_text(encoding="utf-8", errors="ignore")
+        names.update(m.group(2) for m in re.finditer(r'"([^"]+)"\s*:\s*"([^"]*)"', text))
+    names.update({"Zed (Default)", "One Dark", "One Light"})
+    names.discard("")
+    _PROTECTED = names
+    return names
+
 
 def looks_like_ui_text(value: str) -> bool:
     if len(value) < 2 or len(value) > 120:
@@ -117,6 +141,8 @@ def looks_like_ui_text(value: str) -> bool:
     if " " not in value and (value.isidentifier() or len(value) < 4):
         return False
     if re.fullmatch(r"[a-z0-9_\-]+", value):
+        return False
+    if value in protected_names():
         return False
     return True
 
