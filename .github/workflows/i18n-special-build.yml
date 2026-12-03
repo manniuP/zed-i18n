@@ -1,0 +1,201 @@
+name: i18n experimental special builds
+
+# Manual only: emulated non-x86 desktop builds are expensive and experimental.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: i18n-experimental-special-builds
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      head: ${{ steps.source.outputs.head }}
+      tag_head: ${{ steps.source.outputs.tag_head }}
+    steps:
+      - name: Checkout i18n template
+        uses: actions/checkout@v4
+        with:
+          ref: i18n
+          fetch-depth: 0
+      - name: Record source revision
+        id: source
+        run: |
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag_head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+  bundle_special_linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: loongarch64
+            platform: linux/loong64
+            image: ghcr.io/loong64/debian:trixie-slim
+            target: loongarch64-unknown-linux-gnu
+            official_archive: zed-linux-loongarch64.tar.gz
+            package: loongarch64-linux.tar.gz
+          - arch: riscv64
+            platform: linux/riscv64
+            image: debian:trixie-slim
+            target: riscv64gc-unknown-linux-gnu
+            official_archive: zed-linux-riscv64.tar.gz
+            package: riscv64-linux.tar.gz
+    env:
+      CARGO_INCREMENTAL: 0
+      ZED_CLIENT_CHECKSUM_SEED: ${{ secrets.ZED_CLIENT_CHECKSUM_SEED }}
+      ZED_MINIDUMP_ENDPOINT: ${{ secrets.ZED_SENTRY_MINIDUMP_ENDPOINT }}
+    steps:
+      - name: Checkout exact i18n commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          fetch-depth: 0
+
+      - name: Enable Debian target architectures
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: loong64,riscv64
+
+      - name: Download host WASI SDK
+        # The inner download script sees this completed installation and exits
+        # before its host-architecture check under LoongArch/RISC-V emulation.
+        run: ./script/download-wasi-sdk
+
+      - name: Build with official script in native Debian userspace
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          TARGET_IMAGE: ${{ matrix.image }}
+          REMOTE_TARGET: ${{ matrix.target }}
+          OFFICIAL_ARCHIVE: ${{ matrix.official_archive }}
+          SPECIAL_PACKAGE: ${{ matrix.package }}
+          CHECKSUM_SEED: ${{ env.ZED_CLIENT_CHECKSUM_SEED }}
+          MINIDUMP_ENDPOINT: ${{ env.ZED_MINIDUMP_ENDPOINT }}
+        run: |
+          set -e
+          docker run --rm \
+            --platform "$TARGET_PLATFORM" \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace \
+            --env GITHUB_ACTIONS=false \
+            --env CARGO_INCREMENTAL=0 \
+            --env CARGO_TERM_COLOR=always \
+            --env RUST_BACKTRACE=1 \
+            --env REMOTE_SERVER_TARGET="$REMOTE_TARGET" \
+            --env OFFICIAL_ARCHIVE="$OFFICIAL_ARCHIVE" \
+            --env SPECIAL_PACKAGE="$SPECIAL_PACKAGE" \
+            --env ZED_CLIENT_CHECKSUM_SEED="$CHECKSUM_SEED" \
+            --env ZED_MINIDUMP_ENDPOINT="$MINIDUMP_ENDPOINT" \
+            "$TARGET_IMAGE" \
+            bash -euxo pipefail -c '
+              ./script/linux
+              # The root container must trust the runner-owned mounted checkout.
+              # Without this, the first git rev-parse in bundle-linux exits with 128.
+              git config --global --add safe.directory /workspace
+              git rev-parse HEAD
+              source "$HOME/.cargo/env"
+              rustup show
+              ./script/download-wasi-sdk
+              printf "stable\n" > crates/zed/RELEASE_CHANNEL
+              ./script/bundle-linux --skip-sentry
+              mkdir -p special-packages
+              cp "target/release/$OFFICIAL_ARCHIVE" "special-packages/$SPECIAL_PACKAGE"
+            '
+
+      - name: Upload unverified special Linux package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-linux-${{ matrix.arch }}
+          path: special-packages/${{ matrix.package }}
+          if-no-files-found: error
+
+      - name: Record experimental build status
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.arch }}"
+            echo
+            echo '- Debian native userspace under QEMU; no runtime or installation validation.'
+            echo '- Expected package: `${{ matrix.package }}`'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mobile_platform_precheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Android PAD
+            package: androidPAD.apk
+            blocker: No Zed Android application/GPUI Android platform or Gradle APK project exists.
+          - platform: iPadOS
+            package: IPAD.ipa
+            blocker: Only the GPUI iOS example exists; the Zed editor has no iPadOS application target.
+          - platform: HarmonyOS PAD
+            package: harmonyOS-PAD.hap
+            blocker: No HarmonyOS GPUI application backend or DevEco HAP project exists.
+          - platform: HarmonyOS Desktop
+            package: harmonyOS-Desktop.hap
+            blocker: No HarmonyOS GPUI application backend or DevEco HAP project exists.
+    steps:
+      - name: Report missing application port
+        run: |
+          echo "::notice title=${{ matrix.platform }}::${{ matrix.package }} is not generated: ${{ matrix.blocker }}"
+          {
+            echo "### ${{ matrix.platform }}"
+            echo
+            echo '- Requested: `${{ matrix.package }}`'
+            echo '- Status: not generated; a real platform port is required.'
+            echo '- Reason: ${{ matrix.blocker }}'
+            echo '- No placeholder or renamed archive is produced.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish_special:
+    needs: [prepare, bundle_special_linux]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Download successful special Linux packages
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: experimental-linux-*
+          path: special-artifacts
+          merge-multiple: true
+
+      - name: Publish available packages without runtime validation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          shopt -s nullglob
+          assets=(special-artifacts/*.tar.gz)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::warning::No special Linux packages compiled successfully; no experimental Release created"
+            exit 0
+          fi
+          TAG="special-$(date +%Y%m%d)-${{ needs.prepare.outputs.tag_head }}-${GITHUB_RUN_ID}"
+          NOTES="Experimental and unverified packages. LoongArch64 targets Debian-family glibc systems only; RISC-V uses Debian GNU/Linux. These Linux packages use the existing no-WebRTC stubs, so real-time calls and echo cancellation are unavailable. Android PAD, iPadOS and HarmonyOS packages are not generated because their application ports do not exist. These assets are separate from the validated official 14-asset i18n Releases."
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --target "${{ needs.prepare.outputs.head }}" \
+            --title "Zed i18n experimental $TAG" \
+            --notes "$NOTES" \
+            --prerelease \
+            "${assets[@]}"
