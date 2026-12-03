@@ -3,8 +3,10 @@ name: i18n auto sync and build
 # Sync upstream once, then use Zed's official bundling scripts for every platform.
 on:
   schedule:
-    # Monday 03:00 UTC / 11:00 Beijing time.
-    - cron: '0 3 * * 1'
+    # Daily 03:00 UTC / 11:00 Beijing time. Already-published versions exit in
+    # about a minute, so polling daily costs almost nothing and picks up an
+    # upstream release the same day it lands.
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -19,6 +21,11 @@ on:
         options:
           - workflow
           - pat
+      force_rebuild:
+        description: "Rebuild even when the release already ships all 14 assets"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -41,6 +48,7 @@ jobs:
       head: ${{ steps.push.outputs.head }}
       tag_head: ${{ steps.push.outputs.tag_head }}
       release_tag: ${{ steps.prepare.outputs.release_tag }}
+      needs_build: ${{ steps.prepare.outputs.needs_build }}
     steps:
       - name: Checkout i18n branch
         uses: actions/checkout@v4
@@ -53,10 +61,36 @@ jobs:
           git config user.name "i18n-bot"
           git config user.email "i18n-bot@users.noreply.github.com"
 
+      - name: Resolve upstream target
+        id: target
+        env:
+          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          if [ -n "${REQUESTED_TAG:-}" ]; then
+            echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+            echo "Pinned by input: $REQUESTED_TAG"
+            exit 0
+          fi
+
+          # Follow the newest stable upstream release. Any failure here falls
+          # back to an empty tag, which keeps the rolling main sync working.
+          tag=$(gh api "repos/zed-industries/zed/releases" \
+            --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name' 2>/dev/null || true)
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${tag:-}"; then
+            echo "::warning::Could not resolve a stable upstream tag; falling back to upstream main"
+            tag=""
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream target: ${tag:-<main>}"
+
       - name: Prepare upstream source and template branch
         id: prepare
         env:
-          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_TAG: ${{ steps.target.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           set -e
           git remote add upstream https://github.com/zed-industries/zed.git || true
@@ -65,6 +99,7 @@ jobs:
           if [ -z "$UPSTREAM_TAG" ]; then
             echo "branch=i18n" >> "$GITHUB_OUTPUT"
             echo "release_tag=" >> "$GITHUB_OUTPUT"
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$UPSTREAM_TAG"; then
@@ -78,6 +113,19 @@ jobs:
           branch="i18n-release-$UPSTREAM_TAG"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "release_tag=$UPSTREAM_TAG-i18n" >> "$GITHUB_OUTPUT"
+
+          # Already shipped this upstream version: skip the multi-hour rebuild
+          # rather than republish identical artifacts on every schedule tick.
+          if [ "${FORCE_REBUILD:-false}" != "true" ]; then
+            published=$(gh release view "$UPSTREAM_TAG-i18n" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets | length' 2>/dev/null || echo 0)
+            if [ "${published:-0}" = "14" ]; then
+              echo "needs_build=false" >> "$GITHUB_OUTPUT"
+              echo "Release $UPSTREAM_TAG-i18n already ships 14 assets; nothing to do"
+              exit 0
+            fi
+          fi
+          echo "needs_build=true" >> "$GITHUB_OUTPUT"
 
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             # Re-runs resume the same release-specific branch.
@@ -94,6 +142,7 @@ jobs:
 
       - name: Sync main or re-apply the i18n template
         id: sync
+        if: steps.prepare.outputs.needs_build == 'true'
         env:
           FOLLOW_TAG: ${{ steps.prepare.outputs.release_tag }}
         run: |
@@ -112,7 +161,7 @@ jobs:
 
       - name: Push synced source branch
         id: push
-        if: steps.sync.outputs.exit_code == '0'
+        if: steps.prepare.outputs.needs_build == 'true' && steps.sync.outputs.exit_code == '0'
         env:
           FOLLOW_TAG: ${{ steps.prepare.outputs.release_tag }}
           RELEASE_BRANCH: ${{ steps.prepare.outputs.branch }}
@@ -126,6 +175,21 @@ jobs:
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag_head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure release tag exists
+        id: tag
+        if: steps.prepare.outputs.needs_build == 'true' && steps.push.outputs.head != '' && steps.prepare.outputs.release_tag != ''
+        env:
+          TAG: ${{ steps.prepare.outputs.release_tag }}
+          HEAD_SHA: ${{ steps.push.outputs.head }}
+        run: |
+          set -e
+          # Create the tag from the built commit instead of letting
+          # `gh release create` do it: the API path needs an extra permission
+          # grant that has rejected this workflow before.
+          git tag -f "$TAG" "$HEAD_SHA"
+          git push origin "refs/tags/$TAG" --force
+          echo "tagged $HEAD_SHA as $TAG"
+
       - name: Upload sync report
         if: always()
         uses: actions/upload-artifact@v4
@@ -136,7 +200,7 @@ jobs:
 
   bundle_linux:
     needs: sync
-    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    if: needs.sync.result == 'success' && needs.sync.outputs.needs_build == 'true' && needs.sync.outputs.exit_code == '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -203,7 +267,7 @@ jobs:
     # architectures in a single Intel job instead, so only one runner is needed
     # and the arm64 cross-compile uses the same SDK 26 toolchain.
     needs: sync
-    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    if: needs.sync.result == 'success' && needs.sync.outputs.needs_build == 'true' && needs.sync.outputs.exit_code == '0'
     runs-on: macos-26-intel
     timeout-minutes: 360
     env:
@@ -277,7 +341,7 @@ jobs:
 
   bundle_windows:
     needs: sync
-    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    if: needs.sync.result == 'success' && needs.sync.outputs.needs_build == 'true' && needs.sync.outputs.exit_code == '0'
     runs-on: windows-2022
     timeout-minutes: 180
     strategy:
@@ -367,7 +431,7 @@ jobs:
 
   build_bwrap:
     needs: sync
-    if: needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    if: needs.sync.result == 'success' && needs.sync.outputs.needs_build == 'true' && needs.sync.outputs.exit_code == '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -403,7 +467,7 @@ jobs:
 
   publish:
     needs: [sync, bundle_linux, bundle_mac, bundle_windows, build_bwrap]
-    if: always() && needs.sync.result == 'success' && needs.sync.outputs.exit_code == '0'
+    if: always() && needs.sync.result == 'success' && needs.sync.outputs.needs_build == 'true' && needs.sync.outputs.exit_code == '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -535,12 +599,27 @@ jobs:
             fi
           else
             NOTES="Auto-synced from upstream and packaged with Zed's official bundling scripts. Interface Language: Settings > General > Interface Language (restart required). Unsigned or ad-hoc-signed packages are used unless signing credentials and identities are configured."
-            gh release create "$TAG" \
-              --repo "${{ github.repository }}" \
-              --target "${{ needs.sync.outputs.head }}" \
-              --title "Zed i18n $TAG" \
-              --notes "$NOTES" \
-              --draft
+            # The sync job already pushed the tag, so verify it instead of
+            # asking the API to create one; only fall back to --target when a
+            # manual dispatch skipped that step.
+            if out=$(gh release create "$TAG" --repo "${{ github.repository }}" \
+                 --title "Zed i18n $TAG" --notes "$NOTES" --draft --verify-tag 2>&1); then
+              echo "$out"
+            elif grep -qiE "not found|no such tag|does not exist" <<<"$out"; then
+              echo "Tag $TAG missing; creating it at the synced head"
+              if ! out=$(gh release create "$TAG" --repo "${{ github.repository }}" \
+                   --target "${{ needs.sync.outputs.head }}" \
+                   --title "Zed i18n $TAG" --notes "$NOTES" --draft 2>&1); then
+                echo "::error::gh release create failed"
+                printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+                exit 1
+              fi
+              echo "$out"
+            else
+              echo "::error::gh release create failed"
+              printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+              exit 1
+            fi
           fi
 
           gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/*
