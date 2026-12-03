@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn locale_tables_match_the_simplified_chinese_schema() {
+    fn locale_tables_are_valid_subsets_of_the_simplified_chinese_schema() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
         let read = |code: &str| {
             let path = root.join(format!("{code}.json"));
@@ -435,25 +435,20 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         };
         let expected = read("zh-CN");
+        let empty = expected.values().filter(|v| v.trim().is_empty()).count();
+        assert_eq!(empty, 0, "zh-CN contains empty translations");
         for code in TABLE_CODES {
             let table = read(code);
-            let missing = expected
-                .keys()
-                .filter(|key| !table.contains_key(*key))
-                .count();
-            let extra = table
+            // A key that is missing here falls back to English at runtime, which
+            // is the intended behaviour while a locale is still being filled in.
+            // A key that zh-CN does not have, or an empty value, is a defect.
+            let extra: Vec<&String> = table
                 .keys()
                 .filter(|key| !expected.contains_key(*key))
-                .count();
-            let empty = table
-                .values()
-                .filter(|value| value.trim().is_empty())
-                .count();
-            assert_eq!(
-                (missing, extra, empty),
-                (0, 0, 0),
-                "invalid locale table: {code}"
-            );
+                .collect();
+            assert!(extra.is_empty(), "{code}: unknown keys {extra:?}");
+            let empty = table.values().filter(|v| v.trim().is_empty()).count();
+            assert_eq!(empty, 0, "{code}: empty translations");
         }
     }
 
