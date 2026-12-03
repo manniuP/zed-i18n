@@ -185,14 +185,42 @@ jobs:
             fi
           else
             NOTES="Recovered from the successful build artifacts of run $RUN_ID without rebuilding. Packaged with Zed's official bundling scripts. Interface Language: Settings > General > Interface Language (restart required). Unsigned or ad-hoc-signed packages are used unless signing credentials and identities are configured."
-            gh release create "$TAG" \
-              --repo "${{ github.repository }}" \
-              --target "$TARGET" \
-              --title "Zed i18n $TAG" \
-              --notes "$NOTES" \
-              --draft
+            create_ok=false
+            if out=$(gh release create "$TAG" \
+                 --repo "${{ github.repository }}" \
+                 --title "Zed i18n $TAG" \
+                 --notes "$NOTES" \
+                 --draft --verify-tag 2>&1); then
+              create_ok=true
+            elif grep -qiE "not found|no such tag|does not exist" <<<"$out"; then
+              echo "Tag $TAG is absent; creating it at $TARGET"
+              if out=$(gh release create "$TAG" \
+                   --repo "${{ github.repository }}" \
+                   --target "$TARGET" \
+                   --title "Zed i18n $TAG" \
+                   --notes "$NOTES" \
+                   --draft 2>&1); then
+                create_ok=true
+              fi
+            fi
+            if [ "$create_ok" != "true" ]; then
+              echo "::error::gh release create failed (token source: $TOKEN_SOURCE)"
+              printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+              exit 1
+            fi
+            echo "$out"
           fi
-          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/*
+          if ! out=$(gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-artifacts/* 2>&1); then
+            echo "::error::gh release upload failed"
+            printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+            exit 1
+          fi
+          echo "$out"
           validate_remote_assets
-          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+          if ! out=$(gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false 2>&1); then
+            echo "::error::gh release edit failed"
+            printf '::error::%s\n' "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-900)"
+            exit 1
+          fi
+          echo "$out"
           echo "Published $TAG with all ${#expected[@]} recovered assets"
