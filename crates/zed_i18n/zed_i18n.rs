@@ -275,7 +275,27 @@ pub fn translate(source: &str) -> Cow<'_, str> {
     let table = table.get_or_init(|| load_table(table_index));
     match table.get(source) {
         Some(translated) => Cow::Borrowed(translated.as_str()),
-        None => Cow::Borrowed(source),
+        None => match alternate_ellipsis(source) {
+            // Call sites and the generated tables disagree on how to spell the
+            // ellipsis ("…" versus "..."), which would otherwise leak English
+            // into an otherwise translated panel.
+            Some(alternate) => match table.get(alternate.as_ref()) {
+                Some(translated) => Cow::Borrowed(translated.as_str()),
+                None => Cow::Borrowed(source),
+            },
+            None => Cow::Borrowed(source),
+        },
+    }
+}
+
+/// Swap the ellipsis spelling of a key, if it has one.
+fn alternate_ellipsis(source: &str) -> Option<Cow<'_, str>> {
+    if source.contains('…') {
+        Some(Cow::Owned(source.replace('…', "...")))
+    } else if source.contains("...") {
+        Some(Cow::Owned(source.replace("...", "…")))
+    } else {
+        None
     }
 }
 
