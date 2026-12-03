@@ -9,39 +9,90 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU8, Ordering},
+    sync::OnceLock,
 };
 
 /// Ordered list of locales understood by the runtime. English is index 0 so
 /// the default path never touches a translation table.
 const LOCALES: [&str; 9] = ["en", "zh-CN", "zh-TW", "ja", "fr", "ru", "es", "pt", "la"];
 
+/// Locale codes that map onto a translation table, in `LOCALE_INDEX` order.
+const TABLE_CODES: [&str; 8] = ["zh-CN", "zh-TW", "ja", "fr", "ru", "es", "pt", "la"];
+
 static LOCALE_INDEX: AtomicU8 = AtomicU8::new(0);
+
+/// Directories searched for `<code>.json`, in priority order. Populated by
+/// [`initialize`]; when unset the executable-relative and environment defaults
+/// are used so tests and tooling work without going through `initialize`.
+static LOCALE_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 type Table = HashMap<String, String>;
 
-const LOCALE_JSON: [&str; 8] = [
-    include_str!("locales/zh-CN.json"),
-    include_str!("locales/zh-TW.json"),
-    include_str!("locales/ja.json"),
-    include_str!("locales/fr.json"),
-    include_str!("locales/ru.json"),
-    include_str!("locales/es.json"),
-    include_str!("locales/pt.json"),
-    include_str!("locales/la.json"),
+static TABLES: [OnceLock<Table>; 8] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
 ];
 
-static TABLES: [std::sync::OnceLock<Table>; 8] = [
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-    std::sync::OnceLock::new(),
-];
+/// Config directory holding user-supplied overrides, recorded by [`initialize`].
+static SETTINGS_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Resolve the locale directories once, honouring every supported location.
+fn locale_dirs() -> &'static [PathBuf] {
+    LOCALE_DIRS.get_or_init(|| {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(explicit) = std::env::var("ZED_I18N_LOCALES_DIR") {
+            if !explicit.trim().is_empty() {
+                dirs.push(PathBuf::from(explicit));
+            }
+        }
+        if let Some(Some(config_dir)) = SETTINGS_DIR.get() {
+            // Users can drop their own `<code>.json` next to settings.json to
+            // override any shipped translation without rebuilding.
+            dirs.push(config_dir.join("locales"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                // Linux bundles the binary in libexec/, Windows ships it in the
+                // install root, and macOS keeps resources beside MacOS/.
+                dirs.push(dir.join("locales"));
+                dirs.push(dir.join("..").join("Resources").join("locales"));
+            }
+        }
+        dirs
+    })
+}
+
+/// Read `<code>.json` from the first directory that yields a usable table.
+fn load_table(table_index: usize) -> Table {
+    let Some(code) = TABLE_CODES.get(table_index) else {
+        return Table::new();
+    };
+    for dir in locale_dirs() {
+        let path = dir.join(format!("{code}.json"));
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => continue,
+        };
+        match serde_json::from_str::<Table>(&text) {
+            Ok(table) if !table.is_empty() => return table,
+            Ok(_) => eprintln!("zed_i18n: {} contains no entries", path.display()),
+            Err(error) => eprintln!("zed_i18n: {} is not valid JSON: {error}", path.display()),
+        }
+    }
+    eprintln!(
+        "zed_i18n: no translation table for {code}; searched {:?}",
+        locale_dirs()
+    );
+    Table::new()
+}
 
 /// Initialize the UI locale.
 ///
@@ -54,6 +105,14 @@ pub fn initialize(settings_path: Option<&Path>) {
 }
 
 fn initialize_with_system_locale(settings_path: Option<&Path>, system_locale: Option<&str>) {
+    // Recorded before any lookup so a user-supplied <config>/locales directory
+    // outranks the tables shipped with the package.
+    let _ = SETTINGS_DIR.set(
+        settings_path
+            .and_then(|path| path.parent())
+            .map(|dir| dir.to_path_buf()),
+    );
+
     if let Ok(value) = std::env::var("ZED_I18N_LANG") {
         if set_locale(&value) {
             return;
@@ -176,16 +235,7 @@ pub fn translate(source: &str) -> Cow<'_, str> {
     let Some(table) = TABLES.get(table_index) else {
         return Cow::Borrowed(source);
     };
-    let table =
-        table.get_or_init(
-            || match serde_json::from_str::<Table>(LOCALE_JSON[table_index]) {
-                Ok(table) => table,
-                Err(error) => {
-                    eprintln!("zed_i18n: invalid bundled locale table: {error}");
-                    Table::new()
-                }
-            },
-        );
+    let table = table.get_or_init(|| load_table(table_index));
     match table.get(source) {
         Some(translated) => Cow::Borrowed(translated.as_str()),
         None => Cow::Borrowed(source),
@@ -235,6 +285,17 @@ fn normalize(locale: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Point the lookup at the crate's own `locales/` directory. Tables are no
+    /// longer compiled in, so tests must exercise the real files on disk.
+    fn install_source_locales() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            LOCALE_DIRS.get_or_init(|| {
+                vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales")]
+            });
+        });
+    }
+
     #[test]
     fn normalizes_locale_aliases() {
         assert_eq!(normalize("zh_CN.UTF-8"), "zh-CN");
@@ -262,6 +323,7 @@ mod tests {
 
     #[test]
     fn all_non_english_locales_load_their_tables() {
+        install_source_locales();
         for locale in LOCALES.iter().skip(1) {
             assert!(set_locale(locale), "unsupported locale: {locale}");
             assert_eq!(current_locale(), *locale);
@@ -277,9 +339,17 @@ mod tests {
 
     #[test]
     fn locale_tables_match_the_simplified_chinese_schema() {
-        let expected = serde_json::from_str::<Table>(include_str!("locales/zh-CN.json")).unwrap();
-        for (locale, json) in LOCALES.iter().skip(1).zip(LOCALE_JSON) {
-            let table = serde_json::from_str::<Table>(json).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let read = |code: &str| {
+            let path = root.join(format!("{code}.json"));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            serde_json::from_str::<Table>(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        };
+        let expected = read("zh-CN");
+        for code in TABLE_CODES {
+            let table = read(code);
             let missing = expected
                 .keys()
                 .filter(|key| !table.contains_key(*key))
@@ -295,7 +365,7 @@ mod tests {
             assert_eq!(
                 (missing, extra, empty),
                 (0, 0, 0),
-                "invalid locale table: {locale}"
+                "invalid locale table: {code}"
             );
         }
     }
@@ -303,6 +373,8 @@ mod tests {
     #[test]
     fn settings_file_switches_locale_and_translates() {
         use std::fs;
+
+        install_source_locales();
 
         // SAFETY: single-threaded test run; ensure no env override leaks in.
         unsafe { std::env::remove_var("ZED_I18N_LANG") };

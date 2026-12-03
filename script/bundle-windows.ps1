@@ -133,6 +133,11 @@ function BuildZedAndItsFriends {
         }
     }
     Copy-Item -Path ".\$CargoOutDir\explorer_command_injector.dll" -Destination "$innoDir\zed_explorer_command_injector.dll" -Force
+
+    # UI translations ship as editable JSON in an install-root locales folder
+    # instead of being compiled into the executable.
+    New-Item -Path "$innoDir\locales" -ItemType Directory -Force | Out-Null
+    Copy-Item -Path "$env:ZED_WORKSPACE\crates\zed_i18n\locales\*.json" -Destination "$innoDir\locales" -Force
 }
 
 function BuildRemoteServer {

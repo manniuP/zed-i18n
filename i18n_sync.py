@@ -56,8 +56,12 @@ TEMPLATE_PATHS = [
     "crates/zed/Cargo.toml",
     "crates/zed/src/main.rs",
     "crates/zed_i18n",
+    "crates/zed/resources/windows/zed.iss",
     "i18n-patches",
     "i18n_sync.py",
+    "script/bundle-linux",
+    "script/bundle-mac",
+    "script/bundle-windows.ps1",
 ]
 
 
