@@ -140,7 +140,11 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
             .map(|m| themes.get(&m.name).unwrap())
             .unwrap()
     });
-    let icon_theme = themes.default_icon_theme().unwrap();
+    // A stale, translated or otherwise unknown icon_theme value in settings
+    // must not abort startup: fall back to the icons compiled into the binary.
+    let icon_theme = themes
+        .default_icon_theme()
+        .unwrap_or_else(|_| crate::icon_theme::default_icon_theme());
     cx.set_global(GlobalTheme { theme, icon_theme });
 }
 

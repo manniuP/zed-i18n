@@ -654,6 +654,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::DocumentColorsRenderMode>(render_dropdown)
         .add_basic_renderer::<settings::ThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::ThemeAppearanceMode>(render_dropdown)
+        .add_basic_renderer::<settings::UiLanguage>(render_dropdown)
         .add_basic_renderer::<settings::ThemeName>(render_theme_picker)
         .add_basic_renderer::<settings::IconThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::IconThemeName>(render_icon_theme_picker)
@@ -5168,16 +5169,61 @@ where
             if value == current_value {
                 return;
             }
-            update_settings_file(
-                file.clone(),
-                field.json_path,
-                window,
-                cx,
-                move |settings, app| {
-                    (field.write)(settings, Some(value), app);
-                },
-            )
-            .log_err(); // todo(settings_ui) don't log err
+            if field.json_path == Some("ui_language") {
+                let completion = settings::update_settings_file_with_completion(
+                    <dyn fs::Fs>::global(cx),
+                    cx,
+                    move |settings, app| {
+                        (field.write)(settings, Some(value), app);
+                    },
+                );
+                window
+                    .spawn(cx, async move |cx| {
+                        match completion.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                log::error!("Failed to save interface language: {error:#}");
+                                return;
+                            }
+                            Err(error) => {
+                                log::error!("Interface language update was cancelled: {error}");
+                                return;
+                            }
+                        }
+                        let answer = cx.update(|window, cx| {
+                            let message: SharedString =
+                            "Language used for Zed's interface. Requires a restart to take effect."
+                                .into();
+                            let restart: SharedString = "Restart Now".into();
+                            let cancel: SharedString = "Cancel".into();
+                            window.prompt(
+                                gpui::PromptLevel::Info,
+                                message.as_str(),
+                                None,
+                                &[restart.as_str(), cancel.as_str()],
+                                cx,
+                            )
+                        });
+                        let Ok(answer) = answer else {
+                            return;
+                        };
+                        if answer.await == Ok(0) {
+                            cx.update(|_, cx| workspace::reload(cx)).ok();
+                        }
+                    })
+                    .detach();
+            } else {
+                update_settings_file(
+                    file.clone(),
+                    field.json_path,
+                    window,
+                    cx,
+                    move |settings, app| {
+                        (field.write)(settings, Some(value), app);
+                    },
+                )
+                .log_err(); // todo(settings_ui) don't log err
+            }
         }
     })
     .aria_label(title)
