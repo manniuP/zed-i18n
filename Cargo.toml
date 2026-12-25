@@ -231,6 +231,8 @@ members = [
     "crates/x_ai",
     "crates/x_ai_subscribed",
     "crates/zed",
+    "crates/gpui_shared_string",
+    "crates/zed_i18n",
     "crates/zed_actions",
     "crates/zed_credentials_provider",
     "crates/zed_env_vars",
@@ -265,6 +267,7 @@ publish = false
 edition = "2024"
 
 [workspace.dependencies]
+zed_i18n = { path = "crates/zed_i18n" }
 
 #
 # Workspace member crates
@@ -1050,3 +1053,6 @@ nonminimal_bool = "allow"
 # this workspace on purpose.
 [workspace.metadata.dylint]
 libraries = [{ path = "tooling/lints" }]
+
+[patch."https://github.com/zed-industries/gpui"]
+gpui_shared_string = { path = "crates/gpui_shared_string" }

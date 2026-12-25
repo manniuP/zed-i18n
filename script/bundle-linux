@@ -192,6 +192,11 @@ llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/zed" "${ze
 llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/zed"
 llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote-server" "${temp_dir}/remote_server"
 
+# UI translations ship as editable JSON next to the editor binary instead of
+# being compiled in, so a locale can be corrected without rebuilding.
+mkdir -p "${zed_dir}/libexec/locales"
+cp crates/zed_i18n/locales/*.json "${zed_dir}/libexec/locales/"
+
 # Libs
 # Bundle libstdc++ so older supported systems can run binaries built with our
 # toolchain even when their system libstdc++.so.6 lacks required GLIBCXX symbols.

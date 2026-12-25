@@ -1,4 +1,7 @@
 {
+  // Language used for Zed's interface. Requires a restart to take effect.
+  // One of: "english", "chinese_simplified", "chinese_traditional", "japanese", "french", "russian", "spanish", "portuguese", "latin".
+  "ui_language": "english",
   "$schema": "zed://schemas/settings",
   "experimental": {
     "permissions": {
@@ -1761,7 +1764,9 @@
   "disable_ai": false,
   // Automatically update Zed. This setting may be ignored on Linux if
   // installed through a package manager.
-  "auto_update": true,
+  // Defaults to false in this build: updating would replace the localized
+  // packages with upstream releases that have no translations.
+  "auto_update": false,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:

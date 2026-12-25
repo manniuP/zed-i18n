@@ -1,0 +1,97 @@
+name: i18n build auto retry
+
+# GitHub-hosted macOS capacity is the single most common cause of a failed
+# release build: a job that cannot acquire a runner is cancelled after roughly
+# 15 minutes and reports zero executed steps. When that happens the Linux,
+# Windows and bwrap artifacts are already valid, so re-running only the failed
+# jobs is cheap compared with starting a fresh build. Anything that looks like a
+# genuine compile or packaging failure is left untouched for a human to inspect.
+
+on:
+  workflow_run:
+    workflows: ["i18n auto sync and build"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: i18n-build-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      decision: ${{ steps.decide.outputs.retry }}
+    steps:
+      - name: Inspect why the build failed
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          attempt=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.run_attempt')
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+          echo "Build attempt $attempt failed."
+
+          if [ "$attempt" -ge 4 ]; then
+            echo "::warning::Already at attempt $attempt; retry ceiling reached, leaving the run failed."
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "reason=retry ceiling reached" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > jobs.json
+
+          # A bundle/build job with zero recorded steps never reached a runner.
+          # Any such job that also executed steps is a real failure instead.
+          starved=$(jq -r '
+            [.jobs[]
+             | select(.name | test("^(bundle_|build_)"))
+             | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+             | select((.steps | length) == 0)
+             | .name] | join(", ")' jobs.json)
+          real=$(jq -r '
+            [.jobs[]
+             | select(.name | test("^(bundle_|build_)"))
+             | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+             | select((.steps | length) > 0)
+             | .name] | join(", ")' jobs.json)
+
+          if [ -n "$starved" ] && [ -z "$real" ]; then
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            echo "reason=runner never acquired for: $starved" >> "$GITHUB_OUTPUT"
+            echo "::notice::Retrying because no runner was acquired for: $starved"
+          else
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "reason=real build failure in: ${real:-none}" >> "$GITHUB_OUTPUT"
+            echo "::notice::Not retrying; inspect the failing step instead (${real:-no bundle job failed})."
+          fi
+
+      # Capacity usually recovers on a scale of tens of minutes, so back off
+      # further on each successive attempt instead of hammering the queue.
+      - name: Wait for macOS capacity to recover
+        if: steps.decide.outputs.retry == 'true'
+        run: |
+          set -euo pipefail
+          attempt=${{ steps.decide.outputs.attempt }}
+          minutes=$(( (attempt - 1) * 15 ))
+          echo "Reason: ${{ steps.decide.outputs.reason }}"
+          echo "Waiting ${minutes} minute(s) before re-running the failed jobs."
+          sleep $(( minutes * 60 ))
+
+      - name: Re-run the failed jobs
+        if: steps.decide.outputs.retry == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh run rerun "${{ github.event.workflow_run.id }}" \
+            --repo "${{ github.repository }}" \
+            --failed

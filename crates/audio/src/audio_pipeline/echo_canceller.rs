@@ -1,4 +1,11 @@
-#[cfg(not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd")))]
+#[cfg(not(any(
+    all(target_os = "windows", target_env = "gnu"),
+    target_os = "freebsd",
+    all(
+        target_os = "linux",
+        any(target_arch = "loongarch64", target_arch = "riscv64")
+    )
+)))]
 mod real_implementation {
     use anyhow::Context;
     use libwebrtc::native::apm;
@@ -38,7 +45,14 @@ mod real_implementation {
     }
 }
 
-#[cfg(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "windows", target_env = "gnu"),
+    target_os = "freebsd",
+    all(
+        target_os = "linux",
+        any(target_arch = "loongarch64", target_arch = "riscv64")
+    )
+))]
 mod fake_implementation {
     #[derive(Clone, Default)]
     pub struct EchoCanceller;
@@ -51,7 +65,21 @@ mod fake_implementation {
     }
 }
 
-#[cfg(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "windows", target_env = "gnu"),
+    target_os = "freebsd",
+    all(
+        target_os = "linux",
+        any(target_arch = "loongarch64", target_arch = "riscv64")
+    )
+))]
 pub use fake_implementation::EchoCanceller;
-#[cfg(not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd")))]
+#[cfg(not(any(
+    all(target_os = "windows", target_env = "gnu"),
+    target_os = "freebsd",
+    all(
+        target_os = "linux",
+        any(target_arch = "loongarch64", target_arch = "riscv64")
+    )
+)))]
 pub use real_implementation::EchoCanceller;
