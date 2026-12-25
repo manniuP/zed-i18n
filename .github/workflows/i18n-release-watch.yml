@@ -5,6 +5,13 @@ name: i18n upstream release watch
 on:
   schedule:
     - cron: '17 * * * *'
+  # GitHub heavily throttles scheduled workflows. Re-check immediately when
+  # this file changes so a fix to the release automation takes effect now
+  # instead of waiting for the next (possibly multi-hour) schedule slot.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/i18n-release-watch.yml
   workflow_dispatch:
     inputs:
       upstream_tag:
