@@ -88,6 +88,19 @@ python3 i18n_sync.py --ref main --report /tmp/i18n-report.md
 
 这种"接受上游 + 脚本重放"的方式，彻底避免了 `Cargo.toml`、`main.rs` 等高频变动文件的合并冲突。
 
+## gpui_shared_string 的本地补丁
+
+上游自 `v1.33.0` 起把 `gpui`、`gpui_shared_string` 等 crate 移到独立仓库，并改为 git 依赖。本仓库继续在 `crates/gpui_shared_string/` 保留带翻译钩子的副本，并在根 `Cargo.toml` 通过
+
+```toml
+[patch."https://github.com/zed-industries/gpui"]
+gpui_shared_string = { path = "crates/gpui_shared_string" }
+```
+
+让所有 gpui crate 都解析到带补丁的版本。`i18n-patches/gpui_shared_string.rs` 与 `gpui_shared_string.toml` 是同步脚本的恢复副本；上游删除该目录时，`i18n_sync.py` 会重建 crate，并补上 workspace member、`[patch]` 与 `zed_i18n` 依赖。
+
+`Cargo.toml`、`assets/settings/default.json` 和该 crate 不再随 Release 的整文件 diff 重放，而由 `reapply()` 按锚点重建，避免上游结构变化导致 `git apply --3way` 失败。
+
 ## 冲突处理
 
 - **Cargo.lock 冲突**：自动解决（上游依赖版本为准 + 重新注册 zed_i18n）
