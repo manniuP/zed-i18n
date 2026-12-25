@@ -107,7 +107,10 @@ jobs:
             exit 1
           fi
 
-          template_paths_text=$(python3 -c 'from i18n_sync import TEMPLATE_PATHS; print("\n".join(TEMPLATE_PATHS))')
+          # Cargo.toml, the settings defaults and the vendored shared-string
+          # crate are rebuilt by i18n_sync.py --reapply-only; replaying their
+          # whole-file diff breaks as soon as upstream reshapes them.
+          template_paths_text=$(python3 -c 'from i18n_sync import TEMPLATE_PATCH_PATHS; print("\n".join(TEMPLATE_PATCH_PATHS))')
           mapfile -t template_paths <<< "$template_paths_text"
           git fetch upstream "refs/tags/$UPSTREAM_TAG:refs/tags/$UPSTREAM_TAG"
           branch="i18n-release-$UPSTREAM_TAG"
